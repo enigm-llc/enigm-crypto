@@ -1082,9 +1082,11 @@ be read.
 
 ### 11.4 Emptying the account and starting from zero
 
-These are two operations. Both erase the account's messages and attachments
-and keep the account itself, contacts, profile, subscriptions and settings.
-They differ in what happens to devices and keys.
+These are two operations. Both erase everything of the account that is
+protected end to end: messages, attachments, call records, its direct
+conversations, and its membership of groups. Both keep the account itself,
+contacts, profile, subscriptions and settings. They differ in what happens
+to devices and keys.
 
 **Emptying the account** keeps the devices and their keys. It is what a user
 does to remove their communications, from a device, from the account's web
@@ -1120,6 +1122,10 @@ user who has lost every device must not be kept waiting. What protects the
 account is what protects signing in to it, and what follows: every device of
 the old era is told, contacts see the change, and a device that did not ask
 for it can reject it.
+
+The new era starts with nothing verified: the marks of section 6.5 are not
+carried over, on the device or wherever else the user keeps them, and the
+user verifies contacts again.
 
 Contacts see a new era as a change of keys and lose the verified state of
 section 6.5. A new era is not signed by the old one, so contacts cannot tell
