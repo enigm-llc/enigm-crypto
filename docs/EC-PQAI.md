@@ -1710,9 +1710,8 @@ An implementation is tested against:
    (section 15.6).
 6. A stored SLH-DSA signature on device list entries, fetched only when
    lattice signatures are distrusted.
-7. Interoperation of the ML-DSA-44 cosignature with a deployed witness. The
-   encoding follows the C2SP documents and has been tested only against an
-   implementation of our own.
+7. (Closed.) The Ed25519 and ML-DSA-44 cosignatures have been checked
+   against those of deployed public witnesses.
 8. What is claimed while fewer than four independent witness operators
    offer production service (section 13.3).
 9. How root keys are rotated.
