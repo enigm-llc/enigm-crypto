@@ -1,0 +1,509 @@
+//! A device: sessions, messages and history over the encrypted store.
+//!
+//! Every operation that changes state writes all of it in one batch and returns the store's
+//! new generation with what it produced. The application notes that number outside the store
+//! before it lets anything leave the device (section 14.1).
+//!
+//! Device lists, published keys and policy are checked by the caller for now.
+
+use zeroize::Zeroizing;
+
+use crate::encoding::{frame, Reader};
+use crate::history::{Binding, Keyring};
+use crate::keys::{ReceiveKey, SetupKey, DEVICE_ID};
+use crate::message::{self, Content, ContentKey, Object, Outline, Recipient};
+use crate::packet::Packet;
+use crate::receiving::{PrivateKeys, Receiver};
+use crate::sending::{Sender, StepRandomness, STEP_THRESHOLD_MAX, STEP_THRESHOLD_MIN};
+use crate::setup;
+use crate::store::{Batch, Random, Store};
+use crate::{Error, Result};
+
+const SENDER: u8 = 1;
+const RECEIVER: u8 = 2;
+const RECEIVERS_OF: u8 = 3;
+const ACCEPTED_SETUP: u8 = 4;
+const KEYRING: u8 = 5;
+const MESSAGE: u8 = 6;
+const WAITING: u8 = 7;
+
+pub const RECEIVING_SESSIONS: usize = 4;
+pub const WAITING_PACKETS: usize = 64;
+pub const WAITING_LIFETIME: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Steps a device takes for one outgoing message, oldest epochs first (section 7.4).
+pub const STEPS_PER_MESSAGE: usize = 16;
+
+/// Another device, of this account or of another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    pub account_id: Vec<u8>,
+    pub device_id: [u8; DEVICE_ID],
+}
+
+impl Peer {
+    fn name(&self) -> Vec<u8> {
+        frame(&[&self.account_id, &self.device_id])
+    }
+
+    fn session(&self, sid: &[u8]) -> Vec<u8> {
+        frame(&[&self.account_id, &self.device_id, &sid[..8]])
+    }
+}
+
+pub struct Device {
+    store: Store,
+    account_id: Vec<u8>,
+    device_id: [u8; DEVICE_ID],
+    random: Random,
+}
+
+/// A message ready to upload.
+pub struct Outgoing {
+    pub object: Object,
+    /// One packet per recipient that has a session, in the order given.
+    pub packets: Vec<Addressed>,
+    /// Recipients without a session yet. Their packets follow once sessions exist.
+    pub missing: Vec<Peer>,
+    /// The capsule of this account, unless the message is not kept.
+    pub capsule: Option<[u8; 64]>,
+    pub generation: u64,
+}
+
+/// A packet of a message that has been opened.
+pub struct Incoming {
+    pub content_key: ContentKey,
+    /// To acknowledge the packet with, unless the message is not kept.
+    pub capsule: Option<[u8; 64]>,
+    /// False if this message had been processed before and is only acknowledged again.
+    pub new: bool,
+    pub generation: u64,
+}
+
+/// A packet with the device it is for.
+pub type Addressed = (Peer, Vec<u8>);
+
+/// A waiting packet that opened: its conversation, its message and the result.
+pub type Retried = (Vec<u8>, [u8; 16], Incoming);
+
+/// What the service says about a packet it delivers.
+pub struct Delivery<'a> {
+    pub from: &'a Peer,
+    pub conversation_id: &'a [u8],
+    pub message_id: &'a [u8; 16],
+    pub content_hash: &'a [u8; 64],
+    pub packet: &'a [u8],
+}
+
+fn message_name(conversation_id: &[u8], message_id: &[u8; 16], from: &Peer) -> Vec<u8> {
+    frame(&[conversation_id, message_id, &from.account_id, &from.device_id])
+}
+
+impl Device {
+    pub fn open(store: Store, account_id: &[u8], device_id: &[u8; DEVICE_ID], random: Random) -> Self {
+        Self { store, account_id: account_id.to_vec(), device_id: *device_id, random }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.store.generation()
+    }
+
+    /// True if the store is older than the application's record of it.
+    pub fn restored(&self) -> bool {
+        self.store.restored()
+    }
+
+    fn sendable(&self) -> Result<()> {
+        if self.store.restored() {
+            Err(Error::State)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn bytes<const N: usize>(&mut self) -> [u8; N] {
+        let mut out = [0u8; N];
+        (self.random)(&mut out);
+        out
+    }
+
+    fn threshold(&mut self) -> u32 {
+        let span = STEP_THRESHOLD_MAX - STEP_THRESHOLD_MIN + 1;
+        loop {
+            let byte = u32::from(self.bytes::<1>()[0]);
+            if byte < 256 - 256 % span {
+                return STEP_THRESHOLD_MIN + byte % span;
+            }
+        }
+    }
+
+    /// After a restore: forgets every sending session and returns the peers they led to.
+    /// The caller creates new sessions, publishes new keys and rotates the history key.
+    pub fn recover_from_restore(&mut self) -> Result<Vec<Peer>> {
+        let mut batch = Batch::new();
+        let mut peers = Vec::new();
+        for (name, _) in self.store.list(SENDER)? {
+            let mut reader = Reader::new(&name);
+            peers.push(Peer { account_id: reader.vec(0, 64)?.to_vec(), device_id: reader.vec(DEVICE_ID, DEVICE_ID)?.try_into().map_err(|_| Error::Input)? });
+            batch.delete(SENDER, &name);
+        }
+        self.store.commit(batch)?;
+        self.store.restore_handled();
+        Ok(peers)
+    }
+
+    // History
+
+    pub fn set_history(&mut self, keyring: &Keyring) -> Result<u64> {
+        let mut batch = Batch::new();
+        batch.put(KEYRING, b"", &keyring.encode());
+        self.store.commit(batch)
+    }
+
+    pub fn history(&self) -> Result<Keyring> {
+        let record = self.store.get(KEYRING, b"")?.ok_or(Error::State)?;
+        Keyring::decode(&self.account_id, &record)
+    }
+
+    // Sending
+
+    /// Stores the sending session a setup created.
+    pub fn add_session(&mut self, peer: &Peer, sent: setup::Sent, receive_key_id: [u8; 32], now: u64) -> Result<u64> {
+        self.sendable()?;
+        let threshold = self.threshold();
+        let sender = Sender::new(sent, receive_key_id, now, threshold)?;
+        let mut batch = Batch::new();
+        batch.put(SENDER, &peer.name(), &sender.encode());
+        self.store.commit(batch)
+    }
+
+    fn sender(&self, peer: &Peer) -> Result<Option<Sender>> {
+        self.store.get(SENDER, &peer.name())?.map(|record| Sender::decode(&record)).transpose()
+    }
+
+    pub fn has_session(&self, peer: &Peer) -> Result<bool> {
+        Ok(self.sender(peer)?.is_some())
+    }
+
+    /// The service accepted a packet of `epoch` for this peer.
+    pub fn accepted(&mut self, peer: &Peer, epoch: u32) -> Result<u64> {
+        let mut sender = self.sender(peer)?.ok_or(Error::State)?;
+        sender.accepted(epoch);
+        let mut batch = Batch::new();
+        batch.put(SENDER, &peer.name(), &sender.encode());
+        self.store.commit(batch)
+    }
+
+    /// Whether a step is due on the session to `peer`, given its current receive key.
+    pub fn step_due(&self, peer: &Peer, receive_key_id: &[u8; 32], now: u64) -> Result<bool> {
+        Ok(self.sender(peer)?.is_some_and(|sender| sender.setup.is_none() && sender.step.is_none() && sender.step_due(receive_key_id, now)))
+    }
+
+    /// Takes a step on the session to `peer`. The step travels with the next packets.
+    pub fn step(&mut self, peer: &Peer, receive_key: &ReceiveKey, deep: Option<&SetupKey>, now: u64) -> Result<u64> {
+        self.sendable()?;
+        let mut sender = self.sender(peer)?.ok_or(Error::State)?;
+        let randomness = StepRandomness { ephemeral: Zeroizing::new(self.bytes()), ml_kem: Zeroizing::new(self.bytes()), frodo: Zeroizing::new(self.bytes()) };
+        let threshold = self.threshold();
+        sender.step(receive_key, deep, &randomness, now, threshold)?;
+        let mut batch = Batch::new();
+        batch.put(SENDER, &peer.name(), &sender.encode());
+        self.store.commit(batch)
+    }
+
+    /// Encrypts a message and builds a packet for every recipient that has a session. All
+    /// session changes and the content key are written before this returns.
+    pub fn send(&mut self, conversation_id: &[u8], retention: u8, content: &Content, recipients: &[Peer]) -> Result<Outgoing> {
+        self.sendable()?;
+        if recipients.len() > message::RECIPIENTS_MAX {
+            return Err(Error::Input);
+        }
+        let outline = Outline { conversation_id: conversation_id.to_vec(), message_id: self.bytes(), sender_account_id: self.account_id.clone(), sender_device_id: self.device_id, retention };
+        let content_key = Zeroizing::new(self.bytes::<32>());
+        let object = message::seal(&outline, content, &content_key, &self.bytes())?;
+
+        let mut senders = Vec::new();
+        let mut missing = Vec::new();
+        for peer in recipients {
+            match self.sender(peer)? {
+                Some(sender) => senders.push((peer.clone(), sender, self.bytes::<12>())),
+                None => missing.push(peer.clone()),
+            }
+        }
+        let mut targets: Vec<_> = senders.iter_mut().map(|(peer, sender, nonce)| Recipient { sender, device_id: &peer.device_id, state: None, nonce: *nonce }).collect();
+        let packets = message::packets(&object, retention, &content_key, &mut targets)?;
+
+        let mut batch = Batch::new();
+        for (peer, sender, _) in &senders {
+            batch.put(SENDER, &peer.name(), &sender.encode());
+        }
+        let own = Peer { account_id: self.account_id.clone(), device_id: self.device_id };
+        let capsule = self.remember(&mut batch, &outline, &own, &content_key, &object.content_hash)?;
+        let generation = self.store.commit(batch)?;
+        let packets = senders.into_iter().map(|(peer, ..)| peer).zip(packets).collect();
+        Ok(Outgoing { object, packets, missing, capsule, generation })
+    }
+
+    /// Packets of a message already sent, for recipients whose sessions exist now.
+    pub fn send_remaining(&mut self, conversation_id: &[u8], message_id: &[u8; 16], recipients: &[Peer]) -> Result<(Vec<Addressed>, u64)> {
+        self.sendable()?;
+        let own = Peer { account_id: self.account_id.clone(), device_id: self.device_id };
+        let record = self.store.get(MESSAGE, &message_name(conversation_id, message_id, &own))?.ok_or(Error::State)?;
+        let stored = Stored::decode(&record)?;
+        let mut batch = Batch::new();
+        let mut packets = Vec::new();
+        for peer in recipients {
+            let mut sender = self.sender(peer)?.ok_or(Error::State)?;
+            let nonce = self.bytes();
+            let object = Object { bytes: Vec::new(), content_hash: stored.content_hash };
+            let mut target = [Recipient { sender: &mut sender, device_id: &peer.device_id, state: None, nonce }];
+            let mut built = message::packets(&object, stored.retention, &stored.key, &mut target)?;
+            batch.put(SENDER, &peer.name(), &sender.encode());
+            packets.push((peer.clone(), built.remove(0)));
+        }
+        let generation = self.store.commit(batch)?;
+        Ok((packets, generation))
+    }
+
+    /// Records a message and, if it is kept, makes its capsule.
+    fn remember(&mut self, batch: &mut Batch, outline: &Outline, from: &Peer, content_key: &[u8; 32], content_hash: &[u8; 64]) -> Result<Option<[u8; 64]>> {
+        let capsule = if outline.retention == message::KEPT {
+            let nonce = self.bytes();
+            let binding = Binding {
+                account_id: &self.account_id,
+                conversation_id: &outline.conversation_id,
+                message_id: &outline.message_id,
+                sender_account_id: &from.account_id,
+                sender_device_id: &from.device_id,
+                content_hash,
+            };
+            Some(self.history()?.wrap(content_key, &binding, &nonce)?)
+        } else {
+            None
+        };
+        let stored = Stored { retention: outline.retention, key: Zeroizing::new(*content_key), content_hash: *content_hash, capsule };
+        batch.put(MESSAGE, &message_name(&outline.conversation_id, &outline.message_id, from), &stored.encode());
+        Ok(capsule)
+    }
+
+    /// Erases the local record of a message once its content has been shown and its capsule
+    /// acknowledged, or once it has expired.
+    pub fn forget(&mut self, conversation_id: &[u8], message_id: &[u8; 16], from: &Peer) -> Result<u64> {
+        let mut batch = Batch::new();
+        batch.delete(MESSAGE, &message_name(conversation_id, message_id, from));
+        self.store.commit(batch)
+    }
+
+    // Receiving
+
+    /// Section 7.3, steps 7 and 8, for a setup that has been opened and verified.
+    pub fn accept_setup(&mut self, peer: &Peer, accepted: &setup::Accepted, now: u64) -> Result<u64> {
+        if accepted.claims.sender_account_id != peer.account_id || accepted.claims.sender_device_id != peer.device_id {
+            return Err(Error::Rejected);
+        }
+        if self.store.get(ACCEPTED_SETUP, &accepted.transcript)?.is_some() {
+            return Err(Error::Rejected);
+        }
+        let mut sessions = Sessions::decode(self.store.get(RECEIVERS_OF, &peer.name())?.as_deref().map(|record| &record[..]))?;
+        let mut batch = Batch::new();
+        sessions.0.push((accepted.sid, now));
+        while sessions.0.len() > RECEIVING_SESSIONS {
+            let (sid, _) = sessions.0.remove(0);
+            batch.delete(RECEIVER, &peer.session(&sid));
+            batch.delete(WAITING, &peer.session(&sid));
+        }
+        batch.put(RECEIVERS_OF, &peer.name(), &sessions.encode());
+        batch.put(RECEIVER, &peer.session(&accepted.sid), &Receiver::new(accepted).encode());
+        batch.put(ACCEPTED_SETUP, &accepted.transcript, &now.to_be_bytes());
+        self.store.commit(batch)
+    }
+
+    /// Opens the packet of a message (section 8.3, steps 2 and 3). `Error::Waiting` means
+    /// the packet has been kept and will be tried again by `retry`.
+    pub fn receive(&mut self, delivery: &Delivery, keys: &dyn PrivateKeys, now: u64) -> Result<Incoming> {
+        let name = message_name(delivery.conversation_id, delivery.message_id, delivery.from);
+        if let Some(record) = self.store.get(MESSAGE, &name)? {
+            let stored = Stored::decode(&record)?;
+            if stored.content_hash != *delivery.content_hash {
+                return Err(Error::Rejected);
+            }
+            let content_key = ContentKey { retention: stored.retention, key: stored.key, content_hash: stored.content_hash, state: None };
+            return Ok(Incoming { content_key, capsule: stored.capsule, new: false, generation: self.store.generation() });
+        }
+        let packet = Packet::decode(delivery.packet)?;
+        let session = delivery.from.session(&packet.sid);
+        let Some(record) = self.store.get(RECEIVER, &session)? else {
+            return self.wait(&session, delivery, now);
+        };
+        let mut receiver = Receiver::decode(&record)?;
+        let content_key = match message::receive_key(&mut receiver, &packet, delivery.content_hash, &self.device_id, keys, now) {
+            Err(Error::Waiting) => return self.wait(&session, delivery, now),
+            other => other?,
+        };
+        let outline = Outline {
+            conversation_id: delivery.conversation_id.to_vec(),
+            message_id: *delivery.message_id,
+            sender_account_id: delivery.from.account_id.clone(),
+            sender_device_id: delivery.from.device_id,
+            retention: content_key.retention,
+        };
+        let mut batch = Batch::new();
+        batch.put(RECEIVER, &session, &receiver.encode());
+        let capsule = self.remember(&mut batch, &outline, delivery.from, &content_key.key, delivery.content_hash)?;
+        let generation = self.store.commit(batch)?;
+        Ok(Incoming { content_key, capsule, new: true, generation })
+    }
+
+    fn wait(&mut self, session: &[u8], delivery: &Delivery, now: u64) -> Result<Incoming> {
+        let mut waiting = Waiting::decode(self.store.get(WAITING, session)?.as_deref().map(|record| &record[..]))?;
+        waiting.0.retain(|entry| now.saturating_sub(entry.stored_at) < WAITING_LIFETIME);
+        let already = waiting.0.iter().any(|entry| entry.packet == delivery.packet);
+        if !already {
+            if waiting.0.len() >= WAITING_PACKETS {
+                return Err(Error::Rejected);
+            }
+            waiting.0.push(Held { stored_at: now, conversation_id: delivery.conversation_id.to_vec(), message_id: *delivery.message_id, content_hash: *delivery.content_hash, packet: delivery.packet.to_vec() });
+            let mut batch = Batch::new();
+            batch.put(WAITING, session, &waiting.encode());
+            self.store.commit(batch)?;
+        }
+        Err(Error::Waiting)
+    }
+
+    /// Tries the packets kept for a peer again, after a setup or another packet arrived.
+    /// Returns what opened, with the message each belongs to.
+    pub fn retry(&mut self, from: &Peer, sid: &[u8], keys: &dyn PrivateKeys, now: u64) -> Result<Vec<Retried>> {
+        let session = from.session(sid);
+        let mut opened = Vec::new();
+        loop {
+            let waiting = Waiting::decode(self.store.get(WAITING, &session)?.as_deref().map(|record| &record[..]))?;
+            let mut progress = false;
+            for held in &waiting.0 {
+                // Take the packet out first, so that a packet that waits again is stored once.
+                let mut rest = Waiting::decode(self.store.get(WAITING, &session)?.as_deref().map(|record| &record[..]))?;
+                rest.0.retain(|entry| entry.packet != held.packet);
+                let mut batch = Batch::new();
+                batch.put(WAITING, &session, &rest.encode());
+                self.store.commit(batch)?;
+                let delivery = Delivery { from, conversation_id: &held.conversation_id, message_id: &held.message_id, content_hash: &held.content_hash, packet: &held.packet };
+                match self.receive(&delivery, keys, now) {
+                    Ok(incoming) => {
+                        opened.push((held.conversation_id.clone(), held.message_id, incoming));
+                        progress = true;
+                    }
+                    Err(Error::Waiting) => {}
+                    Err(_) => progress = true,
+                }
+            }
+            if !progress {
+                return Ok(opened);
+            }
+        }
+    }
+
+    /// Opens an object with the key its packet brought (section 8.3, steps 5 to 7).
+    pub fn read(&self, object: &[u8], conversation_id: &[u8], message_id: &[u8; 16], from: &Peer) -> Result<Content> {
+        let record = self.store.get(MESSAGE, &message_name(conversation_id, message_id, from))?.ok_or(Error::State)?;
+        let stored = Stored::decode(&record)?;
+        let outline = Outline { conversation_id: conversation_id.to_vec(), message_id: *message_id, sender_account_id: from.account_id.clone(), sender_device_id: from.device_id, retention: stored.retention };
+        let content_key = ContentKey { retention: stored.retention, key: stored.key, content_hash: stored.content_hash, state: None };
+        message::open(object, &outline, &content_key)
+    }
+
+    /// Opens an object from history with its capsule (section 10.2). The sender is read from
+    /// the object, which the capsule is bound to.
+    pub fn read_history(&self, object: &[u8], capsule: &[u8; 64], conversation_id: &[u8], message_id: &[u8; 16], from: &Peer) -> Result<Content> {
+        let outline = Outline { conversation_id: conversation_id.to_vec(), message_id: *message_id, sender_account_id: from.account_id.clone(), sender_device_id: from.device_id, retention: message::KEPT };
+        let content_hash = message::content_hash_of(object)?;
+        let binding = Binding { account_id: &self.account_id, conversation_id, message_id, sender_account_id: &from.account_id, sender_device_id: &from.device_id, content_hash: &content_hash };
+        let key = self.history()?.unwrap(capsule, &binding)?;
+        message::open(object, &outline, &ContentKey { retention: message::KEPT, key, content_hash, state: None })
+    }
+}
+
+/// What the device keeps about a message until it is forgotten.
+struct Stored {
+    retention: u8,
+    key: Zeroizing<[u8; 32]>,
+    content_hash: [u8; 64],
+    capsule: Option<[u8; 64]>,
+}
+
+impl Stored {
+    fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(vec![self.retention]);
+        out.extend_from_slice(&self.key[..]);
+        out.extend_from_slice(&self.content_hash);
+        if let Some(capsule) = &self.capsule {
+            out.extend_from_slice(capsule);
+        }
+        out
+    }
+
+    fn decode(record: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(record);
+        let retention = reader.u8()?;
+        let key = Zeroizing::new(reader.array()?);
+        let content_hash = reader.array()?;
+        let capsule = if reader.remaining() == 0 { None } else { Some(reader.array()?) };
+        reader.finish()?;
+        Ok(Self { retention, key, content_hash, capsule })
+    }
+}
+
+/// Receiving sessions of one peer, oldest first, with the time each was accepted.
+struct Sessions(Vec<([u8; 16], u64)>);
+
+impl Sessions {
+    fn encode(&self) -> Vec<u8> {
+        self.0.iter().flat_map(|(sid, at)| sid.iter().copied().chain(at.to_be_bytes())).collect()
+    }
+
+    fn decode(record: Option<&[u8]>) -> Result<Self> {
+        let mut reader = Reader::new(record.unwrap_or(&[]));
+        let mut out = Vec::new();
+        while reader.remaining() > 0 {
+            out.push((reader.array()?, reader.u64()?));
+        }
+        Ok(Self(out))
+    }
+}
+
+struct Held {
+    stored_at: u64,
+    conversation_id: Vec<u8>,
+    message_id: [u8; 16],
+    content_hash: [u8; 64],
+    packet: Vec<u8>,
+}
+
+/// Packets of one session that cannot be opened yet.
+struct Waiting(Vec<Held>);
+
+impl Waiting {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for held in &self.0 {
+            out.extend_from_slice(&held.stored_at.to_be_bytes());
+            out.extend_from_slice(&crate::encoding::vec(&held.conversation_id));
+            out.extend_from_slice(&held.message_id);
+            out.extend_from_slice(&held.content_hash);
+            out.extend_from_slice(&crate::encoding::vec(&held.packet));
+        }
+        out
+    }
+
+    fn decode(record: Option<&[u8]>) -> Result<Self> {
+        let mut reader = Reader::new(record.unwrap_or(&[]));
+        let mut out = Vec::new();
+        while reader.remaining() > 0 {
+            out.push(Held {
+                stored_at: reader.u64()?,
+                conversation_id: reader.vec(0, 64)?.to_vec(),
+                message_id: reader.array()?,
+                content_hash: reader.array()?,
+                packet: reader.vec(0, 1 << 16)?.to_vec(),
+            });
+        }
+        Ok(Self(out))
+    }
+}

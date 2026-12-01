@@ -216,3 +216,45 @@ impl Keyring {
         self.pending = None;
     }
 }
+
+impl Keyring {
+    /// The record kept in the store.
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(vec![1u8]);
+        out.extend_from_slice(&u32be(self.current));
+        out.extend_from_slice(&u32be(self.keys.len() as u32));
+        for (epoch, key) in &self.keys {
+            out.extend_from_slice(&u32be(*epoch));
+            out.extend_from_slice(&key[..]);
+        }
+        match &self.pending {
+            Some(key) => {
+                out.push(1);
+                out.extend_from_slice(&key[..]);
+            }
+            None => out.push(0),
+        }
+        out
+    }
+
+    pub fn decode(account_id: &[u8], record: &[u8]) -> Result<Self> {
+        let mut reader = crate::encoding::Reader::new(record);
+        if reader.u8()? != 1 {
+            return Err(Error::Input);
+        }
+        let current = reader.u32()?;
+        let count = reader.u32()?;
+        let mut keys = std::collections::BTreeMap::new();
+        for _ in 0..count {
+            let epoch = reader.u32()?;
+            keys.insert(epoch, Zeroizing::new(reader.array()?));
+        }
+        let pending = match reader.u8()? {
+            0 => None,
+            1 => Some(Zeroizing::new(reader.array()?)),
+            _ => return Err(Error::Input),
+        };
+        reader.finish()?;
+        Ok(Self { account_id: account_id.to_vec(), keys, current, pending })
+    }
+}

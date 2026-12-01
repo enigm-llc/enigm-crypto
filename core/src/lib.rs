@@ -7,11 +7,12 @@
 //! known answers of its reference package. Published keys and the session setup are checked
 //! for their encodings against the Python reference and end to end between two devices, and so
 //! are packets, the two sides of a session, messages to several devices, the history
-//! keyring and the encrypted store.
+//! keyring, the encrypted store and a device that ties them together.
 
 #![deny(unsafe_code)]
 
 pub mod content;
+pub mod device;
 pub mod encoding;
 pub mod files;
 pub mod frodo;

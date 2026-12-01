@@ -166,3 +166,19 @@ pub fn open(object: &[u8], expected: &Outline, content_key: &ContentKey) -> Resu
     reader.finish()?;
     Ok(content)
 }
+
+/// The content hash of a stored object, for reading history.
+pub fn content_hash_of(object: &[u8]) -> Result<[u8; 64]> {
+    let mut reader = Reader::new(object);
+    if reader.u8()? != 1 || reader.u16()? != SUITE {
+        return Err(Error::Input);
+    }
+    reader.vec(CONVERSATION_ID_MIN, CONVERSATION_ID_MAX)?;
+    reader.bytes(16)?;
+    reader.vec(ACCOUNT_ID_MIN, ACCOUNT_ID_MAX)?;
+    reader.bytes(DEVICE_ID + 1 + 12)?;
+    let header = &object[..object.len() - reader.remaining()];
+    let commitment = reader.bytes(COMMITMENT)?;
+    let ciphertext = reader.bytes(reader.remaining())?;
+    Ok(crate::encoding::hash(&crate::encoding::frame(&[&crate::encoding::label("content hash"), header, commitment, ciphertext])))
+}
