@@ -97,6 +97,7 @@
     "core/include",
     "core/src",
     "core/build.rs",
+    "core/wasm-include",
     "core/vendor",
     "core/Cargo.toml",
     "core/Cargo.lock",
@@ -124,6 +125,7 @@
     "build:wasm-core": "bash scripts/build-wasm-core.sh",
     "test:core": "cargo test --manifest-path core/Cargo.toml --release --locked",
     "check:constant-time": "bash scripts/check-constant-time.sh",
+    "test:jsi-binding": "bash scripts/test-jsi-binding.sh",
     "test:native": "mkdir -p native/target && node --import tsx native/vectors/generate.ts > native/target/vectors.json && cargo +1.99.0 test --manifest-path native/Cargo.toml --release --locked"
   },
   "engines": {

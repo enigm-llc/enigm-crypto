@@ -107,13 +107,14 @@ they were made, and answer on the JavaScript thread.
 
 | Platform | State |
 | --- | --- |
-| iOS | `ios/Ecpqai.mm` and `scripts/build-ios-core.sh` are written. They have not been built with Xcode or run on a device yet. |
+| iOS | Built and checked on macOS with Xcode 26 and React Native 0.77: `scripts/build-ios-core.sh` produces `EcpqaiCore.xcframework` for device and simulator; `cpp/EcpqaiJsi.cpp` and `ios/Ecpqai.mm` compile without warnings; `scripts/test-jsi-binding.sh` runs the binding in Hermes with the address and undefined-behaviour sanitizers, including tearing the runtime down with calls in flight; the tests of the core pass on macOS and inside the iOS simulator. Not done yet: a build of the application with the module linked, and a run on a physical phone. |
 | Android | Not written. The binding in `cpp/` is the part to reuse; the module, the CMake build and the `cargo-ndk` build follow the plan in `ANDROID-NATIVE-PLAN.md`. |
 
-Before either ships: build with the release toolchain, run the vectors of
-`core/tests` on a device, and run the constant-time checks of the
-specification on the ARM64 binary. The selection at the end of FrodoKEM
-decapsulation is checked for both architectures by
-`scripts/check-constant-time.sh`, and the whole test suite of the core passes
-when built for ARM64 with Clang and run under emulation. A timing test on a
-real ARM64 device is still to be done.
+Before either ships: build with the release toolchain, run the tests of
+`core/tests` on a device, and repeat the constant-time checks of the
+specification on the binary that ships. `scripts/check-constant-time.sh`
+checks the selection at the end of FrodoKEM decapsulation; with Apple's
+compiler for iOS it finds no conditional select in the vendored code at any
+optimisation level, and finds them when the barrier is taken out. A
+statistical timing test on an Apple M2 shows no difference between valid
+and invalid ciphertexts.

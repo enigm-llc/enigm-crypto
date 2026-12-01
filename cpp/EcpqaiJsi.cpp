@@ -1,11 +1,12 @@
 #include "EcpqaiJsi.h"
 
+#include <pthread.h>
+
 #include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <functional>
 #include <mutex>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -30,10 +31,18 @@ class ResultBuffer final : public jsi::MutableBuffer {
   size_t size_;
 };
 
-// One thread that runs calls in order.
+// One thread that runs calls in order. The post-quantum algorithms keep large values on
+// the stack, more than the default of a secondary thread on Apple platforms (512 KB), so
+// the thread is created with a stack of its own size.
 class Worker {
  public:
-  Worker() : thread_([this] { run(); }) {}
+  Worker() {
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, kStackSize);
+    started_ = pthread_create(&thread_, &attributes, &Worker::start, this) == 0;
+    pthread_attr_destroy(&attributes);
+  }
 
   ~Worker() {
     {
@@ -41,8 +50,10 @@ class Worker {
       stopping_ = true;
     }
     wake_.notify_one();
-    thread_.join();
+    if (started_) pthread_join(thread_, nullptr);
   }
+
+  bool started() const { return started_; }
 
   void post(std::function<void()> task) {
     {
@@ -53,6 +64,13 @@ class Worker {
   }
 
  private:
+  static constexpr size_t kStackSize = 8 * 1024 * 1024;
+
+  static void *start(void *self) {
+    static_cast<Worker *>(self)->run();
+    return nullptr;
+  }
+
   void run() {
     for (;;) {
       std::function<void()> task;
@@ -71,7 +89,8 @@ class Worker {
   std::condition_variable wake_;
   std::deque<std::function<void()>> tasks_;
   bool stopping_ = false;
-  std::thread thread_;
+  bool started_ = false;
+  pthread_t thread_{};
 };
 
 // Sessions of one runtime. Destroyed with the binding, after the worker has stopped.
@@ -110,10 +129,52 @@ class Sessions {
   double next_ = 1;
 };
 
+// The functions that answer a call, kept until the answer is delivered. They belong to the
+// runtime, so they are only touched on the JavaScript thread, and they are dropped there
+// when the runtime goes away: an answer that arrives later finds nothing and does nothing.
+class Callbacks {
+ public:
+  double add(jsi::Function resolve, jsi::Function reject) {
+    const double id = next_++;
+    pending_.emplace(id, std::make_pair(std::move(resolve), std::move(reject)));
+    return id;
+  }
+
+  void answer(jsi::Runtime &runtime, double id, int32_t status, const std::shared_ptr<jsi::MutableBuffer> &result) {
+    auto found = pending_.find(id);
+    if (found == pending_.end()) return;
+    auto callbacks = std::move(found->second);
+    pending_.erase(found);
+    if (status == 0) {
+      callbacks.first.call(runtime, jsi::ArrayBuffer(runtime, result));
+    } else {
+      callbacks.second.call(runtime, jsi::Value(static_cast<double>(status)));
+    }
+  }
+
+  void clear() { pending_.clear(); }
+
+ private:
+  std::unordered_map<double, std::pair<jsi::Function, jsi::Function>> pending_;
+  double next_ = 1;
+};
+
 struct State {
   // Declared in this order so that the worker stops before the sessions are released.
   Sessions sessions;
   Worker worker;
+  Callbacks callbacks;
+};
+
+// Lives as long as the runtime keeps the binding. When the runtime is torn down it lets go
+// of everything that belongs to it.
+class Lifetime final : public jsi::HostObject {
+ public:
+  explicit Lifetime(std::shared_ptr<State> state) : state_(std::move(state)) {}
+  ~Lifetime() override { state_->callbacks.clear(); }
+
+ private:
+  std::shared_ptr<State> state_;
 };
 
 std::vector<uint8_t> copyBytes(jsi::Runtime &rt, const jsi::Value &value) {
@@ -146,6 +207,7 @@ void define(jsi::Runtime &rt, jsi::Object &target, const char *name, unsigned in
 void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> callInvoker) {
   if (!rt.global().getProperty(rt, "__ecpqai").isUndefined()) return;
   auto state = std::make_shared<State>();
+  if (!state->worker.started()) return;
   jsi::Object binding(rt);
   binding.setProperty(rt, "abiVersion", 1);
 
@@ -169,24 +231,28 @@ void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> callInvoker) 
     ecpqai_session *session = state->sessions.find(args[0].getNumber());
     if (session == nullptr) throw jsi::JSError(rt, "ECPQAI_INPUT");
     auto input = std::make_shared<std::vector<uint8_t>>(copyBytes(rt, args[2]));
-    auto resolve = std::make_shared<jsi::Function>(args[3].getObject(rt).getFunction(rt));
-    auto reject = std::make_shared<jsi::Function>(args[4].getObject(rt).getFunction(rt));
+    const double id = state->callbacks.add(args[3].getObject(rt).getFunction(rt), args[4].getObject(rt).getFunction(rt));
+    // The state is held weakly by work in flight, so that it is released with the runtime.
+    std::weak_ptr<State> weak = state;
 
-    state->worker.post([session, operation, input, resolve, reject, callInvoker, &rt] {
+    state->worker.post([session, operation, input, id, weak, callInvoker] {
       uint8_t *output = nullptr;
       size_t length = 0;
       const int32_t status = ecpqai_call(session, static_cast<uint16_t>(operation), input->data(), input->size(), &output, &length);
       wipe(*input);
-      callInvoker->invokeAsync([status, output, length, resolve, reject, &rt] {
-        if (status == 0) {
-          resolve->call(rt, jsi::ArrayBuffer(rt, std::make_shared<ResultBuffer>(output, length)));
-        } else {
-          reject->call(rt, jsi::Value(static_cast<double>(status)));
-        }
+      // Owned from here on, so that the result is erased and released even if the answer
+      // is never delivered because the runtime went away.
+      std::shared_ptr<jsi::MutableBuffer> result = status == 0 ? std::make_shared<ResultBuffer>(output, length) : nullptr;
+      // The invoker hands over the runtime on the JavaScript thread: nothing of it is
+      // touched from this thread.
+      callInvoker->invokeAsync([status, result, id, weak](jsi::Runtime &runtime) {
+        if (auto alive = weak.lock()) alive->callbacks.answer(runtime, id, status, result);
       });
     });
     return jsi::Value::undefined();
   });
+
+  binding.setProperty(rt, "lifetime", jsi::Object::createFromHostObject(rt, std::make_shared<Lifetime>(state)));
 
   // Frozen and not replaceable, like the primitive engine.
   jsi::Object objectConstructor = rt.global().getPropertyAsObject(rt, "Object");

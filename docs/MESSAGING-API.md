@@ -166,7 +166,20 @@ produces `libecpqai_core` as a static and a dynamic library. The dynamic
 library exports only `ecpqai_*` and the `enigm_*` primitives; SQLite and the
 FrodoKEM reference code are inside it and not visible to the application.
 Ship the dynamic library, so that the application's own SQLite is never
-mixed with the one in the core.
+mixed with the one in the core. The `enigm_*` functions are the same code as
+in the primitive engine's own library; while both libraries ship, the
+application links that one first.
+
+`ecpqai_call` must run on a thread with a large stack: the post-quantum
+algorithms keep several hundred kilobytes there, more than the 512 KB that
+secondary threads get on Apple platforms. The binding in `cpp/` runs every
+call on a worker thread created with 8 MB; anything else that calls the C
+interface directly has to do the same.
+
+```sh
+npm run check:constant-time    # Clang, x86-64 and ARM64, every optimisation level
+npm run test:jsi-binding       # macOS: the binding in Hermes, with sanitizers
+```
 
 ### Without a device
 
