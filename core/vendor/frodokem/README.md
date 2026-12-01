@@ -14,3 +14,9 @@ decapsulation succeeded (liboqs advisory GHSA-5c97-hp95-vg56, fixed there in
 0.16.0). The reference repository does not carry the fix at this commit. AES and the random source are supplied by the Rust side
 (`src/frodo.rs`) through the declarations in `common/aes/aes.h` and
 `common/random/random.h`.
+
+`scripts/check-constant-time.sh` compiles the end of decapsulation with these
+helpers in one unit, for x86-64 and ARM64 and every optimisation level, and
+fails if the selection has become a conditional move or select. With Clang 21
+the unmodified reference code fails that check at -O1, -O2, -O3 and -Os on
+both architectures; with the change it passes at every level.

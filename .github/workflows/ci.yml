@@ -82,6 +82,8 @@ jobs:
         working-directory: reference
       - run: python3 generate_vectors.py --check
         working-directory: reference
+      - run: sudo apt-get install -y --no-install-recommends clang llvm libc6-dev-arm64-cross
+      - run: bash scripts/check-constant-time.sh
       - run: cargo +1.99.0 clippy --manifest-path core/Cargo.toml --release --locked --all-targets -- -D warnings
       - run: cargo +1.99.0 test --manifest-path core/Cargo.toml --release --locked
       - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --example bridge

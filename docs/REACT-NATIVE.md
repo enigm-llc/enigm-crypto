@@ -112,5 +112,8 @@ they were made, and answer on the JavaScript thread.
 
 Before either ships: build with the release toolchain, run the vectors of
 `core/tests` on a device, and run the constant-time checks of the
-specification on the ARM64 binary. The FrodoKEM code in `core/vendor`
-carries a change that exists for Clang; it has been checked with GCC only.
+specification on the ARM64 binary. The selection at the end of FrodoKEM
+decapsulation is checked for both architectures by
+`scripts/check-constant-time.sh`, and the whole test suite of the core passes
+when built for ARM64 with Clang and run under emulation. A timing test on a
+real ARM64 device is still to be done.
