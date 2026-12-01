@@ -21,7 +21,7 @@ structures as inputs.
 
 ## Use
 
-Python 3.11 or later and the `cryptography` package.
+Python 3.11 or later and the `cryptography` package (`pip install -r requirements.txt`).
 
 ```sh
 cd reference

@@ -59,3 +59,32 @@ jobs:
       - run: rustup toolchain install 1.99.0 --profile minimal
       - run: mkdir -p native/target && node --import tsx native/vectors/generate.ts > native/target/vectors.json
       - run: cargo +1.99.0 test --manifest-path native/Cargo.toml --release --locked
+
+  core:
+    # The messaging core: its own tests, the reference implementation it must agree with, the
+    # build for WebAssembly, and the TypeScript layer run against the real core.
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20.19.0
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: rustup toolchain install 1.99.0 --profile minimal --component clippy --target wasm32-unknown-unknown
+      - run: python3 -m pip install -r reference/requirements.txt
+      - run: python3 -m unittest discover -s tests -t .
+        working-directory: reference
+      - run: python3 generate_vectors.py --check
+        working-directory: reference
+      - run: cargo +1.99.0 clippy --manifest-path core/Cargo.toml --release --locked --all-targets -- -D warnings
+      - run: cargo +1.99.0 test --manifest-path core/Cargo.toml --release --locked
+      - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --example bridge
+      - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --lib --no-default-features --target wasm32-unknown-unknown
+      - run: node --import tsx --test test/messaging.test.ts
+
