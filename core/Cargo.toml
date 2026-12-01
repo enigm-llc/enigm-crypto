@@ -18,6 +18,10 @@ ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] 
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 enigm-crypto-native = { path = "../native" }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
+slh-dsa = { version = "=0.2.0-rc.5", default-features = false, features = ["alloc"] }
+# slh-dsa needs these features of its own dependencies and does not ask for them.
+pkcs8 = { version = "0.11", default-features = false, features = ["alloc"] }
+der = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
 
 [build-dependencies]
 cc = "1"
