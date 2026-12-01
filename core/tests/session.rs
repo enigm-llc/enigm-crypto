@@ -259,3 +259,39 @@ fn stored_keys_are_limited_and_expire() {
     assert!(receiver.stored.is_empty());
     assert_eq!(open(&mut receiver, &bob, &skipped), Err(Error::Rejected));
 }
+
+#[test]
+fn state_survives_the_store() {
+    let (mut sender, mut receiver, bob, first) = session();
+    // With the setup still attached.
+    sender = Sender::decode(&sender.encode()).unwrap();
+    assert_eq!(open(&mut receiver, &bob, &first).unwrap(), b"first");
+    sender.accepted(0);
+    let skipped = send(&mut sender, b"skipped");
+    let next = send(&mut sender, b"next");
+    assert_eq!(open(&mut receiver, &bob, &next).unwrap(), b"next");
+
+    // With a stored key on one side and a step in flight on the other.
+    sender.step(&bob.receive_keys[0].0, None, &step_randomness(100), NOW, 50).unwrap();
+    let record = sender.encode();
+    let mut sender = Sender::decode(&record).unwrap();
+    assert_eq!(sender.encode().to_vec(), record.to_vec());
+    let record = receiver.encode();
+    let mut receiver = Receiver::decode(&record).unwrap();
+    assert_eq!(receiver.encode().to_vec(), record.to_vec());
+
+    let stepped = send(&mut sender, b"stepped");
+    assert_eq!(open(&mut receiver, &bob, &stepped).unwrap(), b"stepped");
+    assert_eq!(open(&mut receiver, &bob, &skipped).unwrap(), b"skipped");
+
+    let record = sender.encode();
+    let mut longer = record.to_vec();
+    longer.push(0);
+    assert_eq!(Sender::decode(&longer).err(), Some(Error::Input));
+    assert_eq!(Sender::decode(&record[..record.len() - 1]).err(), Some(Error::Input));
+    let mut other_version = record.to_vec();
+    other_version[0] = 2;
+    assert_eq!(Sender::decode(&other_version).err(), Some(Error::Input));
+    let record = receiver.encode();
+    assert_eq!(Receiver::decode(&record[..record.len() - 1]).err(), Some(Error::Input));
+}

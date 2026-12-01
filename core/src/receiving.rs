@@ -179,3 +179,47 @@ impl Receiver {
         Ok(Received { payload_type, data, state: packet.state.clone(), stepped_with })
     }
 }
+
+const RECORD_VERSION: u8 = 1;
+
+impl Receiver {
+    /// The record kept in the store.
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(vec![RECORD_VERSION]);
+        out.extend_from_slice(&self.sid);
+        out.extend_from_slice(&self.epoch.to_be_bytes());
+        out.extend_from_slice(&self.next.to_be_bytes());
+        out.extend_from_slice(&self.root[..]);
+        out.extend_from_slice(&self.chain_key[..]);
+        out.extend_from_slice(&(self.stored.len() as u32).to_be_bytes());
+        for stored in &self.stored {
+            out.extend_from_slice(&stored.epoch.to_be_bytes());
+            out.extend_from_slice(&stored.n.to_be_bytes());
+            out.extend_from_slice(&stored.key[..]);
+            out.extend_from_slice(&stored.stored_at.to_be_bytes());
+        }
+        out
+    }
+
+    pub fn decode(record: &[u8]) -> Result<Self> {
+        let mut reader = crate::encoding::Reader::new(record);
+        if reader.u8()? != RECORD_VERSION {
+            return Err(Error::Input);
+        }
+        let sid = reader.array()?;
+        let epoch = reader.u32()?;
+        let next = reader.u32()?;
+        let root = Zeroizing::new(reader.array()?);
+        let chain_key = Zeroizing::new(reader.array()?);
+        let count = reader.u32()? as usize;
+        if count > STORED_KEYS {
+            return Err(Error::Input);
+        }
+        let mut stored = Vec::with_capacity(count);
+        for _ in 0..count {
+            stored.push(StoredKey { epoch: reader.u32()?, n: reader.u32()?, key: Zeroizing::new(reader.array()?), stored_at: reader.u64()? });
+        }
+        reader.finish()?;
+        Ok(Self { sid, epoch, next, root, chain_key, stored })
+    }
+}

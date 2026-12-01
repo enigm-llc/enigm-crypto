@@ -145,3 +145,68 @@ impl Sender {
         }
     }
 }
+
+const RECORD_VERSION: u8 = 1;
+
+impl Sender {
+    /// The record kept in the store.
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(vec![RECORD_VERSION]);
+        out.extend_from_slice(&self.sid);
+        out.extend_from_slice(&self.epoch.to_be_bytes());
+        out.extend_from_slice(&self.n.to_be_bytes());
+        out.extend_from_slice(&self.root[..]);
+        out.extend_from_slice(&self.chain_key[..]);
+        out.extend_from_slice(&self.epoch_started.to_be_bytes());
+        out.extend_from_slice(&self.threshold.to_be_bytes());
+        out.extend_from_slice(&self.receive_key_id);
+        match &self.setup {
+            Some((header, sealed)) => {
+                out.push(1);
+                out.extend_from_slice(&crate::encoding::vec(header));
+                out.extend_from_slice(&crate::encoding::vec(sealed));
+            }
+            None => out.push(0),
+        }
+        match &self.step {
+            Some((pn, step)) => {
+                out.push(1);
+                out.extend_from_slice(&pn.to_be_bytes());
+                out.extend_from_slice(&crate::encoding::vec(step));
+            }
+            None => out.push(0),
+        }
+        out
+    }
+
+    pub fn decode(record: &[u8]) -> Result<Self> {
+        let mut reader = crate::encoding::Reader::new(record);
+        if reader.u8()? != RECORD_VERSION {
+            return Err(Error::Input);
+        }
+        let sid = reader.array()?;
+        let epoch = reader.u32()?;
+        let n = reader.u32()?;
+        let root = Zeroizing::new(reader.array()?);
+        let chain_key = Zeroizing::new(reader.array()?);
+        let epoch_started = reader.u64()?;
+        let threshold = reader.u32()?;
+        let receive_key_id = reader.array()?;
+        let setup = match reader.u8()? {
+            0 => None,
+            1 => Some((reader.vec(setup::HEADER, setup::HEADER)?.to_vec(), reader.vec(16, 8192)?.to_vec())),
+            _ => return Err(Error::Input),
+        };
+        let step = match reader.u8()? {
+            0 => None,
+            1 => Some((reader.u32()?, reader.vec(1633, 1633 + 32 + frodo::CIPHERTEXT)?.to_vec())),
+            _ => return Err(Error::Input),
+        };
+        reader.finish()?;
+        check_threshold(threshold)?;
+        if setup.is_some() && (epoch != 0 || step.is_some()) {
+            return Err(Error::Input);
+        }
+        Ok(Self { sid, epoch, n, root, chain_key, setup, step, epoch_started, threshold, receive_key_id })
+    }
+}
