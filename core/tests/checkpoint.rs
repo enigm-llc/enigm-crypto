@@ -290,3 +290,49 @@ fn a_policy_can_require_both_cosignatures_and_nothing_less_passes() {
     let forged = note(&checkpoint, &[log.sign(&checkpoint), witnesses[0].cosign(&other, SECONDS), line(1)]);
     assert_eq!(checkpoint::verify(&forged, &policy, NOW), Err(Error::Rejected));
 }
+
+/// A checkpoint of the test log cosigned by one public witness with both algorithms, as it
+/// answered on 3 Dec 2026. Its ML-DSA-44 cosignature is made by software that is not ours:
+/// this is the check of that format against a real witness.
+#[test]
+fn a_real_witness_cosigns_with_both_algorithms() {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let note = std::fs::read(format!("{directory}/dual-cosigned-checkpoint.txt")).unwrap();
+    let listed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{directory}/dual-witness.json")).unwrap()).unwrap();
+    // One operator, listed with its classical and its post-quantum witness.
+    let witnesses: Vec<Witness> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|witness| Witness {
+            name: witness["name"].as_str().unwrap().as_bytes().to_vec(),
+            operator: 1,
+            signature_type: witness["type"].as_u64().unwrap() as u8,
+            key: base64_decode(witness["publicKey"].as_str().unwrap()).unwrap(),
+        })
+        .collect();
+    assert_eq!(witnesses.iter().map(|witness| (witness.signature_type, witness.key.len())).collect::<Vec<_>>(), vec![(WITNESS_ED25519, 32), (WITNESS_ML_DSA_44, 1312)]);
+    let mut policy = policy(&log());
+    policy.witnesses = witnesses;
+    policy.witness_quorum = 1;
+    policy.witness_quorum_pq = 1;
+    policy.witness_quorum_both = 1;
+    assert!(policy.encode().is_ok());
+
+    let parsed = Note::parse(&note).unwrap();
+    let found = checkpoint::cosigners(&parsed, &policy).unwrap();
+    assert_eq!(found.iter().map(|(index, _)| *index).collect::<Vec<_>>(), vec![0, 1]);
+    // Both state the same time, and together they meet a quorum that requires both.
+    assert_eq!(found[0].1, found[1].1);
+    assert!(policy.quorum_met(&[0, 1]));
+    assert!(!policy.quorum_met(&[0]));
+    assert!(!policy.quorum_met(&[1]));
+
+    // The post-quantum cosignature does not hold for another root.
+    let text = String::from_utf8(note).unwrap();
+    let root_line = text.lines().nth(2).unwrap().to_string();
+    let other_root = base64_encode(&[7u8; 32]);
+    let altered = text.replacen(&root_line, &other_root, 1);
+    let parsed = Note::parse(altered.as_bytes()).unwrap();
+    assert_eq!(checkpoint::cosigners(&parsed, &policy).err(), Some(Error::Rejected));
+}
