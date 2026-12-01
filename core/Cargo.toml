@@ -5,16 +5,20 @@ edition = "2021"
 rust-version = "1.85"
 publish = false
 license = "Apache-2.0"
-description = "EC-PQAI version 1: structures, key schedule, message objects, history and attachment streams."
+description = "EC-PQAI version 1 core."
 
 [dependencies]
 sha2 = { version = "=0.11.1", default-features = false }
 hmac = { version = "=0.13.0", default-features = false }
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
+ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] }
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
+enigm-crypto-native = { path = "../native" }
 
 [dev-dependencies]
 serde_json = "=1.0.145"
+zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
 
 [profile.release]
 lto = true
