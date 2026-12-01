@@ -396,6 +396,17 @@ groups, each reduced modulo 100000. A match confirms both device lists from
 their origin. Devices added later inherit the confirmation through the
 chain. A new era changes the code.
 
+A device may also show the comparison as a code to scan: its own account,
+era and first entry hash, followed by the account, era and first entry hash
+it holds for the other user. The scanning device accepts it only if both
+match what it holds itself. A code that does not match means the two
+devices were shown different lists and is treated as in section 12.5.
+
+Whether a contact has been verified is recorded on the device, together
+with the era and first entry hash it was verified against, and holds only
+while the contact's list still starts with that entry. It is not stored by
+the service.
+
 ## 7. Sessions
 
 ### 7.1 Overview
