@@ -87,11 +87,15 @@ pub mod op {
     pub const VERIFY_SCANNED: u16 = 143;
     pub const SET_VERIFIED: u16 = 144;
     pub const IS_VERIFIED: u16 = 145;
+    pub const EXPORT_VERIFIED: u16 = 146;
+    pub const IMPORT_VERIFIED: u16 = 147;
     pub const ALERTED: u16 = 150;
     pub const CLEAR_ALERT: u16 = 151;
     pub const RECOVER_FROM_RESTORE: u16 = 152;
     pub const CHECK_OWN_ACCOUNT: u16 = 153;
     pub const ASK_FOR_SESSION: u16 = 154;
+    pub const EMPTY_ACCOUNT: u16 = 155;
+    pub const ACCOUNT_EMPTIED: u16 = 156;
     pub const FILE_ENCRYPT: u16 = 160;
     pub const FILE_DECRYPT: u16 = 161;
 }
@@ -533,6 +537,7 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
                 Notice::LinkOffer => (2, Vec::new()),
                 Notice::LinkAccept(transcript) => (3, transcript.to_vec()),
                 Notice::HistoryKey => (4, Vec::new()),
+                Notice::Verified => (5, Vec::new()),
             };
             out.number(code).bytes(&extra).bytes(&actions(&raised)).number(client.device().generation())
         }
@@ -599,8 +604,8 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
         }
         op::LINK_FINISH => {
             let a = Arguments::parse(input, 4)?;
-            let (entry, packet) = client.link_finish(&a.peer(0)?, a.bytes(2), a.number(3)?)?;
-            out.bytes(&entry.encoded).bytes(&entry.signature).bytes(&packet).number(client.device().generation())
+            let (entry, sent) = client.link_finish(&a.peer(0)?, a.bytes(2), a.number(3)?)?;
+            out.bytes(&entry.encoded).bytes(&entry.signature).bytes(&list(&sent)).number(client.device().generation())
         }
         op::REMOVE_DEVICE => {
             let a = Arguments::parse(input, 2)?;
@@ -620,20 +625,39 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
         op::VERIFICATION => {
             // account of the contact
             let a = Arguments::parse(input, 1)?;
-            out.bytes(&client.verification_code(a.bytes(0))?).bytes(client.verification_digits(a.bytes(0))?.as_bytes())
+            out.bytes(&client.verification_code(a.bytes(0))?).bytes(client.verification_digits(a.bytes(0))?.as_bytes()).number(client.keys_since(a.bytes(0))?)
         }
         op::VERIFY_SCANNED => {
             let a = Arguments::parse(input, 1)?;
-            let account_id = client.verify_scanned(a.bytes(0))?;
-            out.bytes(&account_id).number(client.device().generation())
+            let (account_id, sent) = client.verify_scanned(a.bytes(0))?;
+            out.bytes(&account_id).bytes(&packets(&sent)).number(client.device().generation())
         }
         op::SET_VERIFIED => {
             let a = Arguments::parse(input, 2)?;
-            out.number(client.set_verified(a.bytes(0), a.flag(1)?)?)
+            let sent = client.set_verified(a.bytes(0), a.flag(1)?)?;
+            out.bytes(&packets(&sent)).number(client.device().generation())
         }
         op::IS_VERIFIED => {
             let a = Arguments::parse(input, 1)?;
             out.flag(client.is_verified(a.bytes(0))?)
+        }
+        op::EXPORT_VERIFIED => {
+            Arguments::parse(input, 0)?;
+            out.bytes(&client.export_verified()?)
+        }
+        op::IMPORT_VERIFIED => {
+            let a = Arguments::parse(input, 1)?;
+            out.number(client.import_verified(a.bytes(0))?)
+        }
+        op::EMPTY_ACCOUNT => {
+            Arguments::parse(input, 0)?;
+            let rotation = client.empty_account()?;
+            out.bytes(&packets(&rotation.packets)).number(u64::from(rotation.new_epoch)).bytes(&rotation.check).number(client.device().generation())
+        }
+        op::ACCOUNT_EMPTIED => {
+            let a = Arguments::parse(input, 3)?;
+            let epoch = u32::try_from(a.number(0)?).map_err(|_| Error::Input)?;
+            out.number(client.account_emptied(epoch, &a.array(1)?, a.number(2)?)?)
         }
         op::ALERTED => {
             Arguments::parse(input, 0)?;

@@ -72,6 +72,46 @@ pub enum Control {
     LinkOffer,
     /// The new device accepts, naming the transcript of the offer's setup.
     LinkAccept { offer_transcript: [u8; 64] },
+    /// Which contacts the user has verified, from one device of the account to another.
+    Verified(Vec<Mark>),
+}
+
+/// A contact the user verified, or stopped trusting: the account and how its device list
+/// began when it was verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub account_id: Vec<u8>,
+    pub era: u32,
+    pub origin: [u8; 64],
+    pub verified: bool,
+}
+
+/// Marks one after another, as they travel and as an application may keep them elsewhere.
+pub fn encode_marks(marks: &[Mark]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for mark in marks {
+        out.extend_from_slice(&vec(&mark.account_id));
+        out.extend_from_slice(&mark.era.to_be_bytes());
+        out.extend_from_slice(&mark.origin);
+        out.push(u8::from(mark.verified));
+    }
+    out
+}
+
+pub fn decode_marks(data: &[u8]) -> Result<Vec<Mark>> {
+    let mut reader = Reader::new(data);
+    let mut marks = Vec::new();
+    while reader.remaining() > 0 {
+        let account_id = reader.vec(ACCOUNT_ID_MIN, ACCOUNT_ID_MAX)?.to_vec();
+        let (era, origin) = (reader.u32()?, reader.array()?);
+        let verified = match reader.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::Input),
+        };
+        marks.push(Mark { account_id, era, origin, verified });
+    }
+    Ok(marks)
 }
 
 impl Control {
@@ -80,6 +120,7 @@ impl Control {
             Control::ReplaceSession { sid } => [&[1u8][..], sid].concat(),
             Control::LinkOffer => vec![2],
             Control::LinkAccept { offer_transcript } => [&[3u8][..], offer_transcript].concat(),
+            Control::Verified(marks) => [&[4u8][..], &encode_marks(marks)].concat(),
         }
     }
 
@@ -89,6 +130,7 @@ impl Control {
             1 => Control::ReplaceSession { sid: reader.array()? },
             2 => Control::LinkOffer,
             3 => Control::LinkAccept { offer_transcript: reader.array()? },
+            4 => return Ok(Control::Verified(decode_marks(reader.bytes(reader.remaining())?)?)),
             _ => return Err(Error::Input),
         };
         reader.finish()?;

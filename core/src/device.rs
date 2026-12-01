@@ -482,6 +482,21 @@ impl Device {
         self.store.commit(batch)
     }
 
+    /// Erases what the device keeps about messages: content keys, capsules and packets that
+    /// were waiting. Sessions stay.
+    pub fn forget_messages(&mut self) -> Result<u64> {
+        let mut batch = Batch::new();
+        for kind in [MESSAGE, WAITING] {
+            for (name, _) in self.store.list(kind)? {
+                batch.delete(kind, &name);
+            }
+        }
+        if batch.is_empty() {
+            return Ok(self.store.generation());
+        }
+        self.store.commit(batch)
+    }
+
     /// Erases records of accepted setups made before `time`. The caller passes the moment
     /// since which every private key it still holds was created: older setups used keys
     /// that are gone and cannot be accepted again.

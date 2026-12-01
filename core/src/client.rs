@@ -14,7 +14,7 @@ use crate::encoding::{vec, Reader};
 use crate::history::Keyring;
 use crate::keys::{Owner, ReceiveKey, ReceivePrivateKey, SetupKey, SetupPrivateKey, DEVICE_ID, RECEIVE_KEY_LIFETIME, SETUP_KEY_LIFETIME};
 use crate::message::Content;
-use crate::linking::{self, Control};
+use crate::linking::{self, Control, Mark};
 use crate::packet::{Packet, State, PAYLOAD_CONTROL, PAYLOAD_HISTORY_KEY, PAYLOAD_NONE};
 use crate::policy::{self, Policy};
 use crate::receiving::PrivateKeys;
@@ -57,6 +57,8 @@ pub const FLOOR: &[u16] = &[SUITE];
 /// Version of the protocol this build speaks. A policy that requires a later one stops it
 /// from writing until it is updated.
 pub const PROTOCOL_VERSION: u8 = 1;
+/// Verified contacts carried by one packet.
+const MARKS_PER_PACKET: usize = 200;
 
 /// Something signed by this device, ready to give to the service.
 #[derive(Debug, Clone)]
@@ -91,6 +93,8 @@ pub enum Notice {
     /// A history key arrived. It takes effect when the service confirms the rotation, or at
     /// once for a device that has just been added.
     HistoryKey,
+    /// Another device of this account sent which contacts the user has verified.
+    Verified,
 }
 
 /// A rotation of the history key, ready to send (section 10.3).
@@ -954,6 +958,14 @@ impl Client {
                 }
                 Control::LinkOffer => Notice::LinkOffer,
                 Control::LinkAccept { offer_transcript } => Notice::LinkAccept(offer_transcript),
+                Control::Verified(marks) => {
+                    // Only the user's own devices say whom the user has verified.
+                    if from.account_id != self.device.account_id() || self.listed(&from.account_id)?.is_none_or(|listed| listed.list.member(&from.device_id).is_none()) {
+                        return Err(Error::Rejected);
+                    }
+                    self.apply_marks(&marks)?;
+                    Notice::Verified
+                }
             },
             PAYLOAD_HISTORY_KEY => {
                 // History keys travel only between devices of one account.
@@ -1124,13 +1136,19 @@ impl Client {
     }
 
     /// On the active device, once the user has confirmed the digits on both: adds the new
-    /// device to the account and sends it the history key. Returns the entry to publish
-    /// and the packet for the new device.
-    pub fn link_finish(&mut self, new: &Peer, identity_public_key: &[u8], now: u64) -> Result<(Published, Vec<u8>)> {
+    /// device to the account and sends it the history key and the contacts the user has
+    /// verified. Returns the entry to publish and the packets for the new device, in order.
+    pub fn link_finish(&mut self, new: &Peer, identity_public_key: &[u8], now: u64) -> Result<(Published, Vec<Vec<u8>>)> {
         let entry = self.add_device(new.device_id, identity_public_key, now)?;
         let transfer = self.device.history()?.device_transfer()?;
-        let (packet, _) = self.device.send_detached(new, PAYLOAD_HISTORY_KEY, &transfer, None)?;
-        Ok((entry, packet))
+        let mut packets = vec![self.device.send_detached(new, PAYLOAD_HISTORY_KEY, &transfer, None)?.0];
+        // The new device also learns whom the user has verified, so that nobody has to be
+        // verified again because a device was added.
+        let marks = self.marks()?;
+        for chunk in marks.chunks(MARKS_PER_PACKET) {
+            packets.push(self.device.send_detached(new, PAYLOAD_CONTROL, &Control::Verified(chunk.to_vec()).encode(), None)?.0);
+        }
+        Ok((entry, packets))
     }
 
     // History (section 10.3)
@@ -1208,8 +1226,9 @@ impl Client {
     /// Checks the code scanned from a contact's screen and marks that contact as verified.
     /// The code says what the contact's device holds for both accounts; both must be what
     /// this device holds. A difference means someone is shown another device list: it
-    /// raises an alert and returns `Rejected`. Returns the contact's account.
-    pub fn verify_scanned(&mut self, code: &[u8]) -> Result<Vec<u8>> {
+    /// raises an alert and returns `Rejected`. Returns the contact's account and packets
+    /// that carry the mark to the other devices of this account.
+    pub fn verify_scanned(&mut self, code: &[u8]) -> Result<(Vec<u8>, Vec<crate::device::Addressed>)> {
         let mut reader = Reader::new(code);
         if reader.u8()? != VERIFICATION_CODE_TYPE || reader.u8()? != 1 {
             return Err(Error::Input);
@@ -1231,23 +1250,101 @@ impl Client {
             self.alert(&[&b"verification failed for "[..], &their_account].concat())?;
             return Err(Error::Rejected);
         }
-        self.set_verified(&their_account, true)?;
-        Ok(their_account)
+        let packets = self.set_verified(&their_account, true)?;
+        Ok((their_account, packets))
     }
 
     /// Marks a contact as verified after the user compared the sixty digits, or removes
-    /// the mark. The mark is tied to the first entry held now.
-    pub fn set_verified(&mut self, account_id: &[u8], verified: bool) -> Result<u64> {
+    /// the mark. The mark is tied to the first entry held now. Returns packets that carry
+    /// it to the other devices of this account.
+    pub fn set_verified(&mut self, account_id: &[u8], verified: bool) -> Result<Vec<crate::device::Addressed>> {
+        let (era, origin) = self.origin(account_id)?;
+        let mark = Mark { account_id: account_id.to_vec(), era, origin, verified };
+        self.apply_marks(std::slice::from_ref(&mark))?;
+        self.share_marks(&[mark])
+    }
+
+    fn apply_marks(&mut self, marks: &[Mark]) -> Result<u64> {
         let mut batch = Batch::new();
-        if verified {
-            let (era, origin) = self.origin(account_id)?;
-            let mut record = era.to_be_bytes().to_vec();
-            record.extend_from_slice(&origin);
-            batch.put(VERIFIED, account_id, &record);
-        } else {
-            batch.delete(VERIFIED, account_id);
+        for mark in marks {
+            if mark.verified {
+                let mut record = mark.era.to_be_bytes().to_vec();
+                record.extend_from_slice(&mark.origin);
+                batch.put(VERIFIED, &mark.account_id, &record);
+            } else {
+                batch.delete(VERIFIED, &mark.account_id);
+            }
         }
         self.device.write(batch)
+    }
+
+    /// Every contact marked as verified on this device.
+    fn marks(&self) -> Result<Vec<Mark>> {
+        let mut marks = Vec::new();
+        for (account_id, record) in self.device.records(VERIFIED)? {
+            let mut reader = Reader::new(&record);
+            marks.push(Mark { account_id, era: reader.u32()?, origin: reader.array()?, verified: true });
+        }
+        Ok(marks)
+    }
+
+    /// Packets with these marks for the other devices of the account that this one has a
+    /// session with. A device that cannot send now sends nothing; the marks stay local.
+    fn share_marks(&mut self, marks: &[Mark]) -> Result<Vec<crate::device::Addressed>> {
+        let mut packets = Vec::new();
+        if self.may_send().is_err() || self.device.restored() {
+            return Ok(packets);
+        }
+        for peer in self.recipients(&[self.device.account_id().to_vec()])? {
+            if self.device.has_session(&peer)? {
+                for chunk in marks.chunks(MARKS_PER_PACKET) {
+                    let (packet, _) = self.device.send_detached(&peer, PAYLOAD_CONTROL, &Control::Verified(chunk.to_vec()).encode(), None)?;
+                    packets.push((peer.clone(), packet));
+                }
+            }
+        }
+        Ok(packets)
+    }
+
+    /// The verified contacts as bytes, for the application to keep where the user's other
+    /// clients can read them, such as the private vault.
+    pub fn export_verified(&self) -> Result<Vec<u8>> {
+        Ok(linking::encode_marks(&self.marks()?))
+    }
+
+    /// Takes verified contacts that the user's own storage holds. They must come from a
+    /// place only the user can write: the core cannot check who made them.
+    pub fn import_verified(&mut self, marks: &[u8]) -> Result<u64> {
+        let marks = linking::decode_marks(marks)?;
+        self.apply_marks(&marks)
+    }
+
+    /// Since when the account has the keys it has now: the time its device list began.
+    pub fn keys_since(&self, account_id: &[u8]) -> Result<u64> {
+        Ok(self.listed(account_id)?.ok_or(Error::State)?.list.started)
+    }
+
+    // Emptying the account (section 11.4)
+
+    /// On the device that empties the account, or the first one online after it was emptied
+    /// elsewhere: a new history key with no way back to the earlier ones. The service is
+    /// given the check value and no link.
+    pub fn empty_account(&mut self) -> Result<HistoryRotation> {
+        let mut rotation = self.rotate_history()?;
+        rotation.link = Vec::new();
+        Ok(rotation)
+    }
+
+    /// On every device, when it learns that the account was emptied and now stands at
+    /// `epoch`: erases what it kept about messages, and the history keys from before once
+    /// it holds the new one. `Error::Waiting` means the new key has not arrived yet; the
+    /// local records are erased all the same, and the call is to be repeated.
+    pub fn account_emptied(&mut self, epoch: u32, check: &[u8; 32], now: u64) -> Result<u64> {
+        self.device.forget_messages()?;
+        self.confirm_history(epoch, check, now)?;
+        let mut keyring = self.device.history()?;
+        keyring.drop_before(epoch);
+        self.device.set_history(&keyring)
     }
 
     /// Whether a contact is verified: it was marked, and its device list still starts with

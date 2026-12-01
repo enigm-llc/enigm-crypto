@@ -124,19 +124,23 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 131 link offer | code, identity key, setup key, signature, time | device, packet, transcript, generation |
 | 132 link accept | device, offer, entries, setup key, signature, time | packet, digits, generation |
 | 133 link digits | device, answer, code, identity key, transcript of the offer, time | digits, generation |
-| 134 link finish | device, identity key, time | entry, signature, packet, generation |
+| 134 link finish | device, identity key, time | entry, signature, packets (list, in order), generation |
 | 135 remove device | device identifier, time | entry, signature, generation |
 | 140 rotate history | | packets, new epoch, check, link, generation |
 | 141 confirm history | epoch, check, time | generation |
-| 142 verification | account | code to show, sixty digits |
-| 143 verify scanned | code | account, generation |
-| 144 set verified | account, flag | generation |
+| 142 verification | account | code to show, sixty digits, time the contact's device list began |
+| 143 verify scanned | code | account, packets for the user's other devices, generation |
+| 144 set verified | account, flag | packets for the user's other devices, generation |
 | 145 is verified | account | flag |
+| 146 export verified | | marks |
+| 147 import verified | marks | generation |
 | 150 alerted | | reason or empty |
 | 151 clear alert | | generation |
 | 152 recover from restore | | devices, generation |
 | 153 check own account | proof | |
 | 154 ask for session | device, session identifier, time | packet or empty, generation |
+| 155 empty account | | packets, new epoch, check, generation |
+| 156 account emptied | epoch, check, time | generation |
 | 160 file encrypt | data, file identifier, salt, file key | header, commitment, chunks (list), chunk list, file hash |
 | 161 file decrypt | file key, header, commitment, chunks, chunk list, file hash | data |
 
@@ -149,7 +153,8 @@ the account that follows; 2 fetch the keys of the device that follows;
 3 alert, with its reason.
 
 A notice is 0 nothing, 1 session dropped, 2 link offer, 3 link accept (the
-extra field is the transcript of the offer), 4 history key.
+extra field is the transcript of the offer), 4 history key, 5 verified
+contacts received from another device of the account.
 
 ## Building the core
 

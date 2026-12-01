@@ -210,6 +210,12 @@ impl Keyring {
         Ok(Self::new(account_id, epoch, key32(&transfer[5..])?))
     }
 
+    /// Destroys the keys of epochs before `epoch`, after the account was emptied: nothing
+    /// they protected exists any more.
+    pub fn drop_before(&mut self, epoch: u32) {
+        self.keys.retain(|held, _| *held >= epoch);
+    }
+
     /// Destroys every key (section 10.5).
     pub fn erase(&mut self) {
         self.keys.clear();

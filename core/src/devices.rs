@@ -158,6 +158,8 @@ pub struct DeviceList {
     pub rejected: Vec<[u8; 64]>,
     /// Entry hash at every sequence number, to answer what the list was at an earlier point.
     pub heads: Vec<[u8; 64]>,
+    /// The time its first entry states: since when the account has these keys.
+    pub started: u64,
 }
 
 impl DeviceList {
@@ -205,6 +207,7 @@ impl DeviceList {
             removed: Vec::new(),
             rejected: Vec::new(),
             heads: vec![genesis],
+            started: entry.time,
         })
     }
 
@@ -311,6 +314,7 @@ impl DeviceList {
         out.extend_from_slice(&self.era.to_be_bytes());
         out.extend_from_slice(&self.seq.to_be_bytes());
         out.extend_from_slice(&self.genesis);
+        out.extend_from_slice(&self.started.to_be_bytes());
         out.push(self.active.len() as u8);
         for member in &self.active {
             out.extend_from_slice(&member.device_id);
@@ -340,6 +344,7 @@ impl DeviceList {
         let era = reader.u32()?;
         let seq = reader.u32()?;
         let genesis = reader.array()?;
+        let started = reader.u64()?;
         let mut active = Vec::new();
         for _ in 0..reader.u8()? {
             let device_id = reader.array()?;
@@ -365,6 +370,6 @@ impl DeviceList {
         if heads.len() != seq as usize + 1 || heads[0] != genesis || active.len() > DEVICES_PER_ACCOUNT {
             return Err(Error::Input);
         }
-        Ok(Self { account_id, era, seq, head, genesis, active, removed, rejected, heads })
+        Ok(Self { account_id, era, seq, head, genesis, active, removed, rejected, heads, started })
     }
 }

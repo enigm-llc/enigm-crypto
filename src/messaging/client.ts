@@ -349,7 +349,8 @@ export class MessagingClient extends Verifier {
       code === 1 ? {kind: 'session-dropped'} :
       code === 2 ? {kind: 'link-offer'} :
       code === 3 ? {kind: 'link-accept', offerTranscript: at(parts, 1)} :
-      code === 4 ? {kind: 'history-key'} : {kind: 'nothing'};
+      code === 4 ? {kind: 'history-key'} :
+      code === 5 ? {kind: 'verified'} : {kind: 'nothing'};
     return {notice, actions: toActions(at(parts, 2)), generation: toNumber(at(parts, 3))};
   }
 
@@ -417,10 +418,14 @@ export class MessagingClient extends Verifier {
     return toNumber(at(await this.run(Op.linkDigits, [...peerFields(from), answer, code, identityPublicKey, offerTranscript, number(now)]), 0));
   }
 
-  /** On the active device, once the user has confirmed the digits on both devices. */
-  async linkFinish(newDevice: Peer, identityPublicKey: Bytes, now: number): Promise<{entry: SignedEntry; packet: Bytes; generation: number}> {
+  /**
+   * On the active device, once the user has confirmed the digits on both
+   * devices. The packets, in order, give the new device the history key and
+   * the contacts the user has verified.
+   */
+  async linkFinish(newDevice: Peer, identityPublicKey: Bytes, now: number): Promise<{entry: SignedEntry; packets: Bytes[]; generation: number}> {
     const parts = await this.run(Op.linkFinish, [...peerFields(newDevice), identityPublicKey, number(now)]);
-    return {entry: {encoded: at(parts, 0), signature: at(parts, 1)}, packet: at(parts, 2), generation: toNumber(at(parts, 3))};
+    return {entry: {encoded: at(parts, 0), signature: at(parts, 1)}, packets: unframe(at(parts, 2)), generation: toNumber(at(parts, 3))};
   }
 
   /** Removes a device from this account. Rotate the history key afterwards. */
@@ -450,9 +455,9 @@ export class MessagingClient extends Verifier {
    * scan, and sixty digits that are the same on both phones. Both depend only
    * on how each account's device list began.
    */
-  async verification(accountId: Bytes): Promise<{code: Bytes; digits: string}> {
+  async verification(accountId: Bytes): Promise<{code: Bytes; digits: string; keysSince: number}> {
     const parts = await this.run(Op.verification, [accountId]);
-    return {code: at(parts, 0), digits: fromUtf8(at(parts, 1))};
+    return {code: at(parts, 0), digits: fromUtf8(at(parts, 1)), keysSince: toNumber(at(parts, 2))};
   }
 
   /**
@@ -460,14 +465,46 @@ export class MessagingClient extends Verifier {
    * verified. Rejects with `rejected`, and raises an alert, if the two phones
    * hold different device lists; with `input` if the code is not for this user.
    */
-  async verifyScanned(code: Bytes): Promise<{accountId: Bytes; generation: number}> {
+  async verifyScanned(code: Bytes): Promise<{accountId: Bytes; packets: Packet[]; generation: number}> {
     const parts = await this.run(Op.verifyScanned, [code]);
-    return {accountId: at(parts, 0), generation: toNumber(at(parts, 1))};
+    return {accountId: at(parts, 0), packets: toPackets(at(parts, 1)), generation: toNumber(at(parts, 2))};
   }
 
-  /** Sets or removes the mark after the user compared the digits by eye. */
-  async setVerified(accountId: Bytes, verified: boolean): Promise<number> {
-    return toNumber(at(await this.run(Op.setVerified, [accountId, flag(verified)]), 0));
+  /**
+   * Sets or removes the mark after the user compared the digits by eye. The
+   * packets carry it to the user's other devices: upload them like any other.
+   */
+  async setVerified(accountId: Bytes, verified: boolean): Promise<{packets: Packet[]; generation: number}> {
+    const parts = await this.run(Op.setVerified, [accountId, flag(verified)]);
+    return {packets: toPackets(at(parts, 0)), generation: toNumber(at(parts, 1))};
+  }
+
+  /** The verified contacts as bytes, to keep where the user's other clients read them. */
+  async exportVerified(): Promise<Bytes> {
+    return at(await this.run(Op.exportVerified, []), 0);
+  }
+
+  /** Takes verified contacts from storage that only the user can write. */
+  async importVerified(marks: Bytes): Promise<number> {
+    return toNumber(at(await this.run(Op.importVerified, [marks]), 0));
+  }
+
+  /**
+   * Empties the account on this device's side: a new history key with no way
+   * back. Give the service `newEpoch` and `check`, and upload the packets.
+   */
+  async emptyAccount(): Promise<{packets: Packet[]; newEpoch: number; check: Bytes; generation: number}> {
+    const parts = await this.run(Op.emptyAccount, []);
+    return {packets: toPackets(at(parts, 0)), newEpoch: toNumber(at(parts, 1)), check: at(parts, 2), generation: toNumber(at(parts, 3))};
+  }
+
+  /**
+   * On every device, when it learns that the account was emptied: erases its
+   * records of messages and the earlier history keys. Rejects with `waiting`
+   * until the new history key has arrived; call it again then.
+   */
+  async accountEmptied(epoch: number, check: Bytes, now: number): Promise<number> {
+    return toNumber(at(await this.run(Op.accountEmptied, [number(epoch), check, number(now)]), 0));
   }
 
   /** Whether a contact is verified. False again once the contact has started from zero. */

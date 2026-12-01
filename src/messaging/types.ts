@@ -152,7 +152,8 @@ export type Notice =
   | {readonly kind: 'session-dropped'}
   | {readonly kind: 'link-offer'}
   | {readonly kind: 'link-accept'; readonly offerTranscript: Bytes}
-  | {readonly kind: 'history-key'};
+  | {readonly kind: 'history-key'}
+  | {readonly kind: 'verified'};
 
 export interface Retried {
   readonly conversationId: Bytes;

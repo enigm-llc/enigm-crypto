@@ -183,12 +183,19 @@ test('two accounts exchange messages through the core', {skip}, async () => {
     // The two users verify each other: one scans, the other compares the digits.
     const shown = await bob.client.verification(alice.accountId);
     assert.match(shown.digits, /^\d{60}$/);
+    assert.equal(shown.keysSince, NOW);
     assert.equal((await alice.client.verification(bob.accountId)).digits, shown.digits);
     assert.equal(await alice.client.isVerified(bob.accountId), false);
     assert.deepEqual((await alice.client.verifyScanned(shown.code)).accountId, bob.accountId);
     assert.equal(await alice.client.isVerified(bob.accountId), true);
     await assert.rejects(bob.client.verifyScanned(shown.code), {status: 'input'});
-    await bob.client.setVerified(alice.accountId, true);
+    assert.deepEqual((await bob.client.setVerified(alice.accountId, true)).packets, []);
+    assert.equal(await bob.client.isVerified(alice.accountId), true);
+    const marks = await bob.client.exportVerified();
+    assert.equal(marks.length, 4 + 16 + 4 + 64 + 1);
+    await bob.client.setVerified(alice.accountId, false);
+    assert.equal(await bob.client.isVerified(alice.accountId), false);
+    await bob.client.importVerified(marks);
     assert.equal(await bob.client.isVerified(alice.accountId), true);
 
     // Delivered again, it is acknowledged with the same capsule and not processed twice.
@@ -304,7 +311,8 @@ test('a second device is linked with a code and six digits', {skip}, async () =>
     assert.ok(digits >= 0 && digits < 1_000_000);
 
     const finished = await phone.client.linkFinish(tabletPeer, pending.identityPublicKey, NOW);
-    const received = await device.receiveDetached(phone.peer, finished.packet, NOW);
+    assert.equal(finished.packets.length, 1);
+    const received = await device.receiveDetached(phone.peer, finished.packets[0]!, NOW);
     assert.equal(received.notice.kind, 'history-key');
     const change = await device.acceptList(phone.accountId, [finished.entry]);
     assert.deepEqual(change.added, [pending.deviceId]);

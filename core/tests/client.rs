@@ -610,9 +610,10 @@ fn a_device_is_linked_and_follows_a_history_rotation() {
     assert_eq!(phone_digits, tablet_digits);
 
     // The user confirms: the tablet enters the list and receives the history key.
-    let (entry, key_packet) = phone.client.link_finish(&tablet.peer(), &tablet_identity, NOW).unwrap();
+    let (entry, packets) = phone.client.link_finish(&tablet.peer(), &tablet_identity, NOW).unwrap();
     phone.entries.push((entry.encoded, entry.signature));
-    assert_eq!(tablet.receive_detached(&phone.peer(), &key_packet, NOW).unwrap().0, Notice::HistoryKey);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(tablet.receive_detached(&phone.peer(), &packets[0], NOW).unwrap().0, Notice::HistoryKey);
     tablet.accept_list(&account, &phone.entries[1..], None).unwrap();
     assert_eq!(tablet.device().history().unwrap().current_epoch(), 1);
     assert_eq!(phone.list().active.len(), 2);
@@ -726,7 +727,7 @@ fn two_users_verify_each_other_and_the_mark_follows_the_account() {
 
     // Alice scans the code on Bob's screen.
     let shown = bob.client.verification_code(&alice.account_id).unwrap();
-    assert_eq!(alice.client.verify_scanned(&shown).unwrap(), bob.account_id);
+    assert_eq!(alice.client.verify_scanned(&shown).unwrap().0, bob.account_id);
     assert!(alice.client.is_verified(&bob.account_id).unwrap());
     // Scanning verifies in one direction: Bob has not looked at Alice's screen yet.
     assert!(!bob.client.is_verified(&alice.account_id).unwrap());
@@ -772,4 +773,122 @@ fn a_verification_that_does_not_match_raises_an_alert() {
     assert_eq!(alice.client.verify_scanned(&shown).err(), Some(Error::Rejected));
     assert!(!alice.client.is_verified(&bob.account_id).unwrap());
     assert!(alice.client.alerted().unwrap().is_some());
+}
+
+#[test]
+fn verified_contacts_follow_the_user_to_a_new_device_and_between_devices() {
+    let directory = Directory::new("marks");
+    let mut log = Log::default();
+    let mut phone = user(&directory, 2, &mut log);
+    let mut carol = user(&directory, 3, &mut log);
+    let dave = user(&directory, 4, &mut log);
+    let account = phone.account_id.clone();
+    for contact in [&carol, &dave] {
+        phone.sync(&log, NOW);
+        phone.client.accept_list(&contact.account_id, &contact.entries, Some(&log.proof(&contact.account_id))).unwrap();
+    }
+    // The user verified Carol on the phone before having a tablet.
+    assert!(phone.client.set_verified(&carol.account_id, true).unwrap().is_empty());
+
+    // The tablet is linked.
+    let store = Store::open(&directory.0.join("tablet.db"), &STORAGE_KEY, 0, random(5000)).unwrap();
+    let (mut tablet, tablet_identity, maintenance) = Client::join(store, &account, random(5001), NOW).unwrap();
+    tablet.accept_policy(&authority().policy, &authority().roots, NOW).unwrap();
+    let tablet_setup_key = maintenance.setup_key.unwrap();
+    let code = LinkCode::decode(&tablet.link_code(NOW).unwrap(), NOW).unwrap();
+    let (offer, offer_transcript) = phone.client.link_offer(&code, &tablet_identity, (&tablet_setup_key.encoded, &tablet_setup_key.signature), NOW).unwrap();
+    let (answer, _) = tablet.link_accept(&phone.peer(), &offer, &phone.entries, (&phone.setup_key.encoded, &phone.setup_key.signature), NOW).unwrap();
+    phone.client.link_digits(&tablet.peer(), &answer, &code, &tablet_identity, &offer_transcript, NOW).unwrap();
+    let (entry, packets) = phone.client.link_finish(&tablet.peer(), &tablet_identity, NOW).unwrap();
+    phone.entries.push((entry.encoded, entry.signature));
+    // The history key, then the contacts the user had verified.
+    assert_eq!(packets.len(), 2);
+    assert_eq!(tablet.receive_detached(&phone.peer(), &packets[0], NOW).unwrap().0, Notice::HistoryKey);
+    assert_eq!(tablet.receive_detached(&phone.peer(), &packets[1], NOW).unwrap().0, Notice::Verified);
+    tablet.accept_list(&account, &phone.entries[1..], None).unwrap();
+
+    // The tablet has Carol verified without the user doing anything, once it knows her list.
+    assert!(!tablet.is_verified(&carol.account_id).unwrap());
+    tablet.accept_list(&carol.account_id, &carol.entries, None).unwrap();
+    assert!(tablet.is_verified(&carol.account_id).unwrap());
+    tablet.accept_list(&dave.account_id, &dave.entries, None).unwrap();
+    assert!(!tablet.is_verified(&dave.account_id).unwrap());
+
+    // Later the user verifies Dave on the phone: the tablet follows.
+    let sent = phone.client.set_verified(&dave.account_id, true).unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, tablet.peer());
+    assert_eq!(tablet.receive_detached(&phone.peer(), &sent[0].1, NOW).unwrap().0, Notice::Verified);
+    assert!(tablet.is_verified(&dave.account_id).unwrap());
+    // And removes the mark from Carol: the tablet follows that too.
+    let sent = phone.client.set_verified(&carol.account_id, false).unwrap();
+    tablet.receive_detached(&phone.peer(), &sent[0].1, NOW).unwrap();
+    assert!(!tablet.is_verified(&carol.account_id).unwrap());
+
+    // A contact cannot tell this device whom its user has verified.
+    log.record(&phone.list());
+    carol.sync(&log, NOW);
+    carol.learn(&phone, &log, NOW);
+    carol.client.prepare_session(&phone.peer(), b"", NOW).unwrap();
+    phone.client.accept_keys(&carol.peer(), None, Some((&carol.receive_key.encoded, &carol.receive_key.signature)), NOW).unwrap();
+    let forged = ecpqai_core::linking::Control::Verified(vec![ecpqai_core::linking::Mark { account_id: carol.account_id.clone(), era: 0, origin: carol.list().genesis, verified: true }]).encode();
+    let (packet, _) = carol.client.device().send_detached(&phone.peer(), 3, &forged, None).unwrap();
+    assert!(!phone.client.is_verified(&carol.account_id).unwrap());
+    assert_eq!(phone.client.receive_detached(&carol.peer(), &packet, NOW).err(), Some(Error::Rejected));
+    assert!(!phone.client.is_verified(&carol.account_id).unwrap());
+
+    // The marks can also be kept by the application where the user's other clients read
+    // them: what one device exports another takes in.
+    let exported = phone.client.export_verified().unwrap();
+    let store = Store::open(&directory.0.join("other.db"), &STORAGE_KEY, 0, random(5200)).unwrap();
+    let (mut other, _, _) = Client::join(store, &account, random(5201), NOW).unwrap();
+    other.import_verified(&exported).unwrap();
+    other.accept_list(&dave.account_id, &dave.entries, None).unwrap();
+    assert!(other.is_verified(&dave.account_id).unwrap());
+    assert_eq!(other.import_verified(&exported[..exported.len() - 1]).err(), Some(Error::Input));
+
+    // The verification screen can say since when a contact has its keys.
+    assert_eq!(phone.client.keys_since(&dave.account_id).unwrap(), NOW);
+}
+
+#[test]
+fn emptying_the_account_erases_history_and_keeps_devices_and_contacts() {
+    let directory = Directory::new("empty");
+    let (mut alice, mut bob, _log) = connected(&directory);
+    let accounts = [bob.account_id.clone(), alice.account_id.clone()];
+    bob.client.prepare_session(&alice.peer(), b"", NOW).unwrap();
+    alice.client.set_verified(&bob.account_id, true).unwrap();
+
+    let sent = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"old"), NOW).unwrap();
+    let inbound = deliver(&mut bob, &alice, &sent, NOW).unwrap();
+    let (alice_capsule, bob_capsule) = (sent.capsule.unwrap(), inbound.incoming.capsule.unwrap());
+    let id = message_id(&sent.object.bytes);
+    let me = alice.peer();
+    alice.client.device().accepted(&bob.peer(), 0).unwrap();
+
+    // Alice empties her account. The service erases her objects and capsules and moves her
+    // history to the new epoch; no link to the old key is given.
+    let emptied = alice.client.empty_account().unwrap();
+    assert!(emptied.link.is_empty());
+    assert_eq!(emptied.new_epoch, 2);
+    alice.client.account_emptied(emptied.new_epoch, &emptied.check, NOW).unwrap();
+
+    // What was hers cannot be read any more, neither from the packet key nor from history.
+    assert!(alice.client.device().read(&sent.object.bytes, &CONVERSATION, &id, &me).is_err());
+    assert!(alice.client.device().read_history(&sent.object.bytes, &alice_capsule, &CONVERSATION, &id, &me).is_err());
+    // Bob's copy is his own: he did not empty anything.
+    assert_eq!(bob.client.device().read_history(&sent.object.bytes, &bob_capsule, &CONVERSATION, &id, &alice.peer()).unwrap().body, b"old");
+
+    // Devices, sessions, contacts and verification are as they were: the next message
+    // goes out on the same session, small, with no change of keys for Bob to see.
+    assert_eq!(alice.client.recipients(&accounts).unwrap(), vec![bob.peer()]);
+    assert!(alice.client.is_verified(&bob.account_id).unwrap());
+    assert_eq!(alice.list().seq, 0);
+    let next = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"new"), NOW).unwrap();
+    assert_eq!(next.packets[0].1.len(), 79);
+    assert_eq!(deliver(&mut bob, &alice, &next, NOW).unwrap().actions, Vec::<Action>::new());
+    // New history is kept under the new key.
+    let capsule = next.capsule.unwrap();
+    assert_eq!(&capsule[..4], &[0, 0, 0, 2]);
+    assert_eq!(alice.client.device().read_history(&next.object.bytes, &capsule, &CONVERSATION, &message_id(&next.object.bytes), &me).unwrap().body, b"new");
 }
