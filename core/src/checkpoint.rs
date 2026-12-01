@@ -207,6 +207,26 @@ fn cosignature(name: &str, signature_type: u8, key: &[u8], bytes: &[u8], checkpo
     }
 }
 
+/// The witnesses of the policy that have cosigned the note, by position in the policy, with
+/// the time each cosignature states in seconds. A cosignature of a key the policy names that
+/// does not verify condemns the whole note.
+pub fn cosigners(note: &Note, policy: &Policy) -> Result<Vec<(usize, u64)>> {
+    let mut found = Vec::new();
+    for (index, witness) in policy.witnesses.iter().enumerate() {
+        let Ok(name) = core::str::from_utf8(&witness.name) else {
+            continue;
+        };
+        if witness.signature_type != WITNESS_ED25519 && witness.signature_type != WITNESS_ML_DSA_44 {
+            continue;
+        }
+        let Some(bytes) = note.signature(name, key_id(name, &[witness.signature_type], &witness.key)) else {
+            continue;
+        };
+        found.push((index, cosignature(name, witness.signature_type, &witness.key, bytes, &note.checkpoint)?));
+    }
+    Ok(found)
+}
+
 /// Section 12.3, the part about signatures: the log key named by the policy has signed, and
 /// a quorum of witness operators have cosigned within the last 24 hours. `now` is in
 /// milliseconds.
@@ -225,18 +245,7 @@ pub fn verify(note: &[u8], policy: &Policy, now: u64) -> Result<Checkpoint> {
     }
 
     let mut cosigned = Vec::new();
-    for (index, witness) in policy.witnesses.iter().enumerate() {
-        let Ok(name) = core::str::from_utf8(&witness.name) else {
-            continue;
-        };
-        if witness.signature_type != WITNESS_ED25519 && witness.signature_type != WITNESS_ML_DSA_44 {
-            continue;
-        }
-        let Some(bytes) = note.signature(name, key_id(name, &[witness.signature_type], &witness.key)) else {
-            continue;
-        };
-        // A signature from a known key that does not verify condemns the whole note.
-        let seconds = cosignature(name, witness.signature_type, &witness.key, bytes, checkpoint)?;
+    for (index, seconds) in cosigners(&note, policy)? {
         let time = seconds.saturating_mul(1000);
         if time <= now.saturating_add(CLOCK_TOLERANCE) && now.saturating_sub(time) <= FRESHNESS {
             cosigned.push(index);

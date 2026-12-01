@@ -227,3 +227,40 @@ fn a_new_checkpoint_must_extend_the_one_held() {
     assert_eq!(checkpoint::extends(&held, &Checkpoint { root: [1; 32], ..new.clone() }, &[leaves[2]]), Err(Error::Rejected));
     assert_eq!(checkpoint::extends(&held, &Checkpoint { origin: "other.example/v1".to_string(), ..new.clone() }, &[leaves[2]]), Err(Error::Rejected));
 }
+
+/// A checkpoint of Enigm's test log as public witnesses cosigned it, fetched on 3 Dec 2026.
+/// The witnesses run their own software: this is the check that our reading of the C2SP
+/// documents matches theirs.
+#[test]
+fn cosignatures_of_real_witnesses_verify() {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let note = std::fs::read(format!("{directory}/witnessed-checkpoint.txt")).unwrap();
+    let listed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{directory}/witnesses.json")).unwrap()).unwrap();
+    let witnesses: Vec<Witness> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(index, witness)| Witness {
+            name: witness["name"].as_str().unwrap().as_bytes().to_vec(),
+            operator: index as u8,
+            signature_type: WITNESS_ED25519,
+            key: base64_decode(witness["publicKey"].as_str().unwrap()).unwrap(),
+        })
+        .collect();
+    assert_eq!(witnesses.len(), 3);
+    let mut policy = policy(&log());
+    policy.witnesses = witnesses;
+
+    let parsed = Note::parse(&note).unwrap();
+    assert_eq!(parsed.checkpoint.origin, "keys.enigm.dev/v1");
+    let found = checkpoint::cosigners(&parsed, &policy).unwrap();
+    assert_eq!(found.iter().map(|(index, _)| *index).collect::<Vec<_>>(), vec![0, 1, 2]);
+    assert!(found.iter().all(|(_, seconds)| *seconds == found[0].1 && *seconds > 1_700_000_000));
+
+    // The same cosignatures over another tree size do not verify.
+    let (size, text) = (parsed.checkpoint.size, String::from_utf8(note.clone()).unwrap());
+    let altered = text.replacen(&format!("\n{size}\n"), &format!("\n{}\n", size + 1), 1);
+    let parsed = Note::parse(altered.as_bytes()).unwrap();
+    assert_eq!(checkpoint::cosigners(&parsed, &policy).err(), Some(Error::Rejected));
+}
