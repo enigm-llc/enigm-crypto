@@ -77,3 +77,142 @@ pub fn open_rotation_transfer(account_id: &[u8], current_key: &[u8; 32], transfe
     let ctx = frame(&[&label("history next"), account_id, &u32be(new_epoch)]);
     Ok((new_epoch, open(&kdf(&ctx, current_key, b"next", 32), &transfer[5..17], &ctx, &transfer[17..])?))
 }
+
+/// The history keys a device holds for its account, and a rotation in progress.
+pub struct Keyring {
+    account_id: Vec<u8>,
+    keys: std::collections::BTreeMap<u32, Zeroizing<[u8; 32]>>,
+    current: u32,
+    /// A key for the next epoch that the service has not confirmed yet.
+    pending: Option<Zeroizing<[u8; 32]>>,
+}
+
+/// What a device sends when it rotates the history key.
+pub struct Rotation {
+    /// History key payload for the sessions to the other devices of the account.
+    pub transfer: Vec<u8>,
+    /// For the service: the check value of the new key and the link to the previous one.
+    pub check: [u8; 32],
+    pub link: Vec<u8>,
+    pub new_epoch: u32,
+}
+
+fn key32(bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    if bytes.len() != 32 {
+        return Err(Error::Input);
+    }
+    key.copy_from_slice(bytes);
+    Ok(key)
+}
+
+impl Keyring {
+    pub fn new(account_id: &[u8], epoch: u32, key: Zeroizing<[u8; 32]>) -> Self {
+        Self { account_id: account_id.to_vec(), keys: [(epoch, key)].into(), current: epoch, pending: None }
+    }
+
+    pub fn current_epoch(&self) -> u32 {
+        self.current
+    }
+
+    pub fn holds(&self, epoch: u32) -> bool {
+        self.keys.contains_key(&epoch)
+    }
+
+    /// Fails once the keys have been erased.
+    fn current_key(&self) -> Result<&[u8; 32]> {
+        self.keys.get(&self.current).map(|key| &**key).ok_or(Error::State)
+    }
+
+    /// The capsule of a message under the newest key.
+    pub fn wrap(&self, content_key: &[u8; 32], binding: &Binding, nonce: &[u8; 12]) -> Result<[u8; 64]> {
+        if binding.account_id != self.account_id {
+            return Err(Error::Input);
+        }
+        wrap(self.current_key()?, self.current, nonce, content_key, binding)
+    }
+
+    /// The content key of a capsule, if this device holds the key of its epoch.
+    pub fn unwrap(&self, capsule: &[u8; 64], binding: &Binding) -> Result<Zeroizing<[u8; 32]>> {
+        let epoch = u32::from_be_bytes([capsule[0], capsule[1], capsule[2], capsule[3]]);
+        let key = self.keys.get(&epoch).ok_or(Error::Waiting)?;
+        if binding.account_id != self.account_id {
+            return Err(Error::Input);
+        }
+        key32(&unwrap(key, capsule, binding)?)
+    }
+
+    /// Step 1 of a rotation: the new key is held as pending until the service confirms.
+    pub fn rotate(&mut self, new_key: Zeroizing<[u8; 32]>, transfer_nonce: &[u8; 12], link_nonce: &[u8; 12]) -> Result<Rotation> {
+        let new_epoch = self.current.checked_add(1).ok_or(Error::State)?;
+        let rotation = Rotation {
+            transfer: rotation_transfer(&self.account_id, new_epoch, self.current_key()?, &new_key, transfer_nonce)?,
+            check: check(&self.account_id, &new_key),
+            link: link(&self.account_id, self.current, &new_key, self.current_key()?, link_nonce)?,
+            new_epoch,
+        };
+        self.pending = Some(new_key);
+        Ok(rotation)
+    }
+
+    /// A rotation another device of the account started. The transfer arrived on a session
+    /// and opens only with the current history key.
+    pub fn accept_transfer(&mut self, transfer: &[u8]) -> Result<()> {
+        let (new_epoch, key) = open_rotation_transfer(&self.account_id, self.current_key()?, transfer)?;
+        if Some(new_epoch) != self.current.checked_add(1) {
+            return Err(Error::Rejected);
+        }
+        self.pending = Some(key32(&key)?);
+        Ok(())
+    }
+
+    /// The service reports the account at `epoch` with this check value. The pending key is
+    /// used from now on if it is the one the account moved to.
+    pub fn confirm(&mut self, epoch: u32, check_value: &[u8; 32]) -> Result<()> {
+        if epoch == self.current {
+            return if crate::primitives::equal(&check(&self.account_id, self.current_key()?), check_value) { Ok(()) } else { Err(Error::Rejected) };
+        }
+        let pending = self.pending.as_ref().ok_or(Error::Waiting)?;
+        if Some(epoch) != self.current.checked_add(1) {
+            return Err(Error::Waiting);
+        }
+        if !crate::primitives::equal(&check(&self.account_id, pending), check_value) {
+            return Err(Error::Rejected);
+        }
+        let key = self.pending.take().ok_or(Error::Waiting)?;
+        self.keys.insert(epoch, key);
+        self.current = epoch;
+        Ok(())
+    }
+
+    /// Opens the key of `epoch` with the link the service stores and the key of `epoch + 1`.
+    pub fn open_link(&mut self, epoch: u32, record: &[u8]) -> Result<()> {
+        let newer = self.keys.get(&epoch.checked_add(1).ok_or(Error::Input)?).ok_or(Error::Waiting)?;
+        let key = key32(&open_link(&self.account_id, epoch, newer, record)?)?;
+        self.keys.insert(epoch, key);
+        Ok(())
+    }
+
+    /// The current key for a device that is being added (section 10.4).
+    pub fn device_transfer(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut out = Zeroizing::new(vec![2u8]);
+        out.extend_from_slice(&u32be(self.current));
+        out.extend_from_slice(self.current_key()?);
+        Ok(out)
+    }
+
+    /// Only for a transfer that arrived on a session whose setup mixed in the linking secret.
+    pub fn from_device_transfer(account_id: &[u8], transfer: &[u8]) -> Result<Self> {
+        if transfer.len() != 37 || transfer[0] != 2 {
+            return Err(Error::Input);
+        }
+        let epoch = u32::from_be_bytes([transfer[1], transfer[2], transfer[3], transfer[4]]);
+        Ok(Self::new(account_id, epoch, key32(&transfer[5..])?))
+    }
+
+    /// Destroys every key (section 10.5).
+    pub fn erase(&mut self) {
+        self.keys.clear();
+        self.pending = None;
+    }
+}
