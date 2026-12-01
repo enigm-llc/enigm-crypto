@@ -7,8 +7,8 @@
 //! known answers of its reference package. Published keys and the session setup are checked
 //! for their encodings against the Python reference and end to end between two devices, and so
 //! are packets, the two sides of a session, messages to several devices, the history
-//! keyring, device lists, root signatures, the policy, the encrypted store and a device
-//! that ties them together.
+//! keyring, device lists, root signatures, the policy, transparency proofs, the encrypted
+//! store and a device that ties them together.
 
 #![deny(unsafe_code)]
 
@@ -33,6 +33,7 @@ pub mod session;
 pub mod setup;
 pub mod signature;
 pub mod store;
+pub mod transparency;
 
 /// Identifier of suite EC-PQAI-1.
 pub const SUITE: u16 = 0x0001;
