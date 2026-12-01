@@ -21,6 +21,7 @@ pub mod files;
 pub mod frodo;
 pub mod history;
 pub mod kem;
+pub mod linking;
 pub mod keys;
 pub mod message;
 pub mod packet;
