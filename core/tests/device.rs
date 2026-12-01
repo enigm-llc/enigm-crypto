@@ -139,7 +139,7 @@ fn a_message_travels_and_stays_readable_from_history() {
     let (mut alice, mut bob) = (party(&directory, 1), party(&directory, 2));
     connect(&mut alice, &bob, 10);
 
-    let sent = alice.device.send(&CONVERSATION, message::KEPT, &text(b"hello"), std::slice::from_ref(&bob.peer)).unwrap();
+    let sent = alice.device.send(&CONVERSATION, message::KEPT, &text(b"hello"), std::slice::from_ref(&bob.peer), &[]).unwrap();
     assert_eq!((sent.packets.len(), sent.missing.len()), (1, 0));
     assert_eq!(sent.generation, alice.device.generation());
     let id = message_id(&sent.object.bytes);
@@ -164,7 +164,7 @@ fn a_repeated_delivery_is_acknowledged_again_without_processing() {
     let directory = Directory::new("repeat");
     let (mut alice, mut bob) = (party(&directory, 1), party(&directory, 2));
     connect(&mut alice, &bob, 10);
-    let sent = alice.device.send(&CONVERSATION, message::KEPT, &text(b"once"), std::slice::from_ref(&bob.peer)).unwrap();
+    let sent = alice.device.send(&CONVERSATION, message::KEPT, &text(b"once"), std::slice::from_ref(&bob.peer), &[]).unwrap();
     let id = message_id(&sent.object.bytes);
     let first = deliver(&mut bob, &alice, &id, &sent.object.content_hash, &sent.packets[0].1).unwrap();
     let generation = bob.device.generation();
@@ -181,7 +181,7 @@ fn content_that_is_not_kept_gets_no_capsule() {
     let directory = Directory::new("not-kept");
     let (mut alice, mut bob) = (party(&directory, 1), party(&directory, 2));
     connect(&mut alice, &bob, 10);
-    let sent = alice.device.send(&CONVERSATION, message::NOT_KEPT, &text(b"view once"), std::slice::from_ref(&bob.peer)).unwrap();
+    let sent = alice.device.send(&CONVERSATION, message::NOT_KEPT, &text(b"view once"), std::slice::from_ref(&bob.peer), &[]).unwrap();
     assert!(sent.capsule.is_none());
     let id = message_id(&sent.object.bytes);
     let incoming = deliver(&mut bob, &alice, &id, &sent.object.content_hash, &sent.packets[0].1).unwrap();
@@ -195,7 +195,7 @@ fn recipients_without_a_session_get_their_packets_later() {
     let (mut alice, mut bob, mut carol) = (party(&directory, 1), party(&directory, 2), party(&directory, 3));
     connect(&mut alice, &bob, 10);
     let recipients = [bob.peer.clone(), carol.peer.clone()];
-    let sent = alice.device.send(&CONVERSATION, message::KEPT, &text(b"to both"), &recipients).unwrap();
+    let sent = alice.device.send(&CONVERSATION, message::KEPT, &text(b"to both"), &recipients, &[]).unwrap();
     assert_eq!(sent.packets.len(), 1);
     assert_eq!(sent.missing, vec![carol.peer.clone()]);
     let id = message_id(&sent.object.bytes);
@@ -213,7 +213,7 @@ fn steps_and_reordering_work_through_the_store() {
     let (mut alice, mut bob) = (party(&directory, 1), party(&directory, 2));
     connect(&mut alice, &bob, 10);
     let to_bob = &[bob.peer.clone()][..];
-    let first = alice.device.send(&CONVERSATION, message::KEPT, &text(b"1"), to_bob).unwrap();
+    let first = alice.device.send(&CONVERSATION, message::KEPT, &text(b"1"), to_bob, &[]).unwrap();
     deliver(&mut bob, &alice, &message_id(&first.object.bytes), &first.object.content_hash, &first.packets[0].1).unwrap();
 
     let receive_key_id = bob.keys.receive_key.id().unwrap();
@@ -224,9 +224,9 @@ fn steps_and_reordering_work_through_the_store() {
     assert!(alice.device.step_due(&bob.peer, &receive_key_id, NOW + 8 * DAY).unwrap());
     alice.device.step(&bob.peer, &bob.keys.receive_key, None, NOW).unwrap();
 
-    let second = alice.device.send(&CONVERSATION, message::KEPT, &text(b"2"), to_bob).unwrap();
+    let second = alice.device.send(&CONVERSATION, message::KEPT, &text(b"2"), to_bob, &[]).unwrap();
     alice.device.accepted(&bob.peer, 1).unwrap();
-    let third = alice.device.send(&CONVERSATION, message::KEPT, &text(b"3"), to_bob).unwrap();
+    let third = alice.device.send(&CONVERSATION, message::KEPT, &text(b"3"), to_bob, &[]).unwrap();
     assert!(second.packets[0].1.len() > 1637 && third.packets[0].1.len() == 79);
 
     // The third arrives before the second, which carries the step: it waits, once.
@@ -248,7 +248,7 @@ fn a_setup_is_accepted_once() {
     let directory = Directory::new("replay");
     let (mut alice, mut bob) = (party(&directory, 1), party(&directory, 2));
     connect(&mut alice, &bob, 10);
-    let sent = alice.device.send(&CONVERSATION, message::KEPT, &text(b"1"), std::slice::from_ref(&bob.peer)).unwrap();
+    let sent = alice.device.send(&CONVERSATION, message::KEPT, &text(b"1"), std::slice::from_ref(&bob.peer), &[]).unwrap();
     let parsed = Packet::decode(&sent.packets[0].1).unwrap();
     let (header, sealed) = parsed.setup.unwrap();
     let own = Own {
@@ -271,7 +271,7 @@ fn a_restored_store_sends_nothing_on_its_sessions() {
     let (mut alice, mut bob) = (party(&directory, 1), party(&directory, 2));
     connect(&mut alice, &bob, 10);
     let to_bob = &[bob.peer.clone()][..];
-    let first = alice.device.send(&CONVERSATION, message::KEPT, &text(b"1"), to_bob).unwrap();
+    let first = alice.device.send(&CONVERSATION, message::KEPT, &text(b"1"), to_bob, &[]).unwrap();
     deliver(&mut bob, &alice, &message_id(&first.object.bytes), &first.object.content_hash, &first.packets[0].1).unwrap();
 
     // A copy is taken here; the device goes on and notes its generation outside the store.
@@ -280,13 +280,13 @@ fn a_restored_store_sends_nothing_on_its_sessions() {
     drop(alice.device);
     std::fs::copy(&file, &copy).unwrap();
     alice.device = open_device(&file, &peer, first.generation, 500);
-    let second = alice.device.send(&CONVERSATION, message::KEPT, &text(b"2"), to_bob).unwrap();
+    let second = alice.device.send(&CONVERSATION, message::KEPT, &text(b"2"), to_bob, &[]).unwrap();
     let known_generation = second.generation;
 
     // The copy comes back.
     let mut restored = open_device(&copy, &peer, known_generation, 600);
     assert!(restored.restored());
-    assert_eq!(restored.send(&CONVERSATION, message::KEPT, &text(b"3"), to_bob).err(), Some(Error::State));
+    assert_eq!(restored.send(&CONVERSATION, message::KEPT, &text(b"3"), to_bob, &[]).err(), Some(Error::State));
     assert_eq!(restored.step(&bob.peer, &bob.keys.receive_key, None, NOW).err(), Some(Error::State));
     // History is still readable: the keys are the same.
     let id = message_id(&first.object.bytes);
@@ -295,6 +295,6 @@ fn a_restored_store_sends_nothing_on_its_sessions() {
     assert_eq!(restored.recover_from_restore().unwrap(), vec![bob.peer.clone()]);
     assert!(!restored.restored());
     assert!(!restored.has_session(&bob.peer).unwrap());
-    let later = restored.send(&CONVERSATION, message::KEPT, &text(b"3"), to_bob).unwrap();
+    let later = restored.send(&CONVERSATION, message::KEPT, &text(b"3"), to_bob, &[]).unwrap();
     assert_eq!((later.packets.len(), later.missing.len()), (0, 1));
 }

@@ -1,0 +1,823 @@
+//! A client: a device together with what it knows about accounts, keys and policy.
+//!
+//! This is the layer an application drives. It decides whom to send to from device lists it
+//! has verified, creates sessions with keys it has accepted, tells its peers which lists it
+//! sees and checks what they tell it, and applies the policy. The network stays outside: the
+//! caller fetches and delivers bytes.
+
+use zeroize::Zeroizing;
+
+use crate::checkpoint::{self, Checkpoint};
+use crate::device::{Delivery, Device, Incoming, Outgoing, Peer};
+use crate::devices::{entry_hash, Action as EntryAction, DeviceList, Entry};
+use crate::encoding::{vec, Reader};
+use crate::history::Keyring;
+use crate::keys::{Owner, ReceiveKey, ReceivePrivateKey, SetupKey, SetupPrivateKey, DEVICE_ID, RECEIVE_KEY_LIFETIME, SETUP_KEY_LIFETIME};
+use crate::message::Content;
+use crate::packet::{Packet, State};
+use crate::policy::{self, Policy};
+use crate::receiving::PrivateKeys;
+use crate::setup::{self, Claims, Own, Randomness};
+use crate::store::{Batch, Random, Store};
+use crate::transparency::{self, AccountProof, AccountState, Hash};
+use crate::{signature, Error, Result, SUITE};
+
+const IDENTITY: u8 = 32;
+const OWN_SETUP: u8 = 33;
+const OWN_RECEIVE: u8 = 34;
+const DIRECTORY: u8 = 35;
+const PEER_KEYS: u8 = 36;
+const POLICY: u8 = 37;
+const CHECKPOINT: u8 = 38;
+const STATE_SENT: u8 = 39;
+const ALERT: u8 = 40;
+const UNKNOWN_SETUPS: u8 = 41;
+const IGNORED: u8 = 42;
+const DEEP_STEP: u8 = 43;
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+const HOUR: u64 = 60 * 60 * 1000;
+pub const RECEIVE_KEY_RENEWAL: u64 = 7 * DAY;
+pub const SETUP_KEY_RENEWAL: u64 = 30 * DAY;
+pub const HISTORY_ROTATION: u64 = 7 * DAY;
+pub const UNKNOWN_SETUPS_PER_HOUR: usize = 20;
+/// Suites this build writes with. Nothing received can add to them.
+pub const FLOOR: &[u16] = &[SUITE];
+
+/// Something signed by this device, ready to give to the service.
+#[derive(Debug, Clone)]
+pub struct Published {
+    pub encoded: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+/// What the caller should do after a packet was processed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Fetch the entries of this account's device list that this device does not have.
+    FetchList(Vec<u8>),
+    /// Fetch the published keys of this device again.
+    FetchKeys(Peer),
+    /// Someone is shown a device list that differs from the one this device holds. Sending
+    /// stops until the user has resolved it.
+    Alert(Vec<u8>),
+}
+
+pub struct Inbound {
+    pub incoming: Incoming,
+    pub actions: Vec<Action>,
+}
+
+/// What changed when a device list was accepted.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ListChange {
+    /// The account started from zero: its keys changed.
+    pub new_era: bool,
+    pub added: Vec<[u8; DEVICE_ID]>,
+    pub removed: Vec<[u8; DEVICE_ID]>,
+}
+
+/// What is due (section 5 and section 10.3).
+#[derive(Default)]
+pub struct Maintenance {
+    pub receive_key: Option<Published>,
+    pub setup_key: Option<Published>,
+    pub rotate_history: bool,
+    /// The policy has expired; a current one must be fetched.
+    pub policy_expired: bool,
+}
+
+pub struct Client {
+    device: Device,
+}
+
+/// The private keys of this device, read from the store.
+struct OwnKeys {
+    setup: Vec<(SetupKey, SetupPrivateKey)>,
+    receive: Vec<(ReceiveKey, ReceivePrivateKey)>,
+}
+
+impl PrivateKeys for OwnKeys {
+    fn receive_key(&self, id: &[u8; 32]) -> Option<(&ReceiveKey, &ReceivePrivateKey)> {
+        self.receive.iter().find(|(key, _)| key.id().is_ok_and(|other| &other == id)).map(|(key, private)| (key, private))
+    }
+
+    fn setup_key(&self, id: &[u8; 32]) -> Option<(&SetupKey, &SetupPrivateKey)> {
+        self.setup.iter().find(|(key, _)| key.id().is_ok_and(|other| &other == id)).map(|(key, private)| (key, private))
+    }
+}
+
+/// A device list with how far the transparency log has confirmed it.
+struct Listed {
+    list: DeviceList,
+    /// Highest sequence number covered by a transparency proof, if any.
+    proved: Option<u32>,
+}
+
+impl Listed {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = self.proved.unwrap_or(u32::MAX).to_be_bytes().to_vec();
+        out.extend_from_slice(&self.list.encode());
+        out
+    }
+
+    fn decode(record: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(record);
+        let proved = reader.u32()?;
+        let list = DeviceList::decode(reader.bytes(reader.remaining())?)?;
+        Ok(Self { list, proved: (proved != u32::MAX).then_some(proved) })
+    }
+}
+
+fn head16(head: &[u8; 64]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&head[..16]);
+    out
+}
+
+fn head32(head: &[u8; 64]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&head[..32]);
+    out
+}
+
+impl Client {
+    /// A new account, or a new era of an existing one: this device is its first device.
+    /// Returns the client, the first entry of the device list and the keys to publish.
+    pub fn create(store: Store, account_id: &[u8], mut random: Random, now: u64, era: u32, previous_era_head: [u8; 64]) -> Result<(Self, Published, Maintenance)> {
+        let mut device_id = [0u8; DEVICE_ID];
+        random(&mut device_id);
+        let mut client = Self { device: Device::open(store, account_id, &device_id, random) };
+        let (identity, public_key) = client.new_identity()?;
+        let entry = Entry { account_id: account_id.to_vec(), era, seq: 0, previous: [0; 64], previous_era_head, device_id, signer: device_id, time: now, action: EntryAction::Add { identity: public_key.clone(), suites: FLOOR.to_vec() } };
+        let encoded = entry.encode()?;
+        let signed = entry.sign(&identity, &public_key, &client.device.random())?;
+        let list = if era == 0 { DeviceList::start(&encoded, &signed, None)? } else { DeviceList::start_first_seen(&encoded, &signed)? };
+        let mut batch = Batch::new();
+        batch.put(DIRECTORY, account_id, &Listed { proved: Some(list.seq), list }.encode());
+        client.device.write(batch)?;
+        let history: [u8; 32] = client.device.random();
+        client.device.set_history(&Keyring::new(account_id, 1, Zeroizing::new(history)))?;
+        let maintenance = client.maintenance(now, false)?;
+        Ok((client, Published { encoded, signature: signed }, maintenance))
+    }
+
+    /// A device that is going to be added to an existing account (section 11.1). It has an
+    /// identity and keys to register as pending, and no device list yet.
+    pub fn join(store: Store, account_id: &[u8], mut random: Random, now: u64) -> Result<(Self, Vec<u8>, Maintenance)> {
+        let mut device_id = [0u8; DEVICE_ID];
+        random(&mut device_id);
+        let mut client = Self { device: Device::open(store, account_id, &device_id, random) };
+        let (_, public_key) = client.new_identity()?;
+        let maintenance = client.maintenance(now, false)?;
+        Ok((client, public_key, maintenance))
+    }
+
+    pub fn open(store: Store, account_id: &[u8], device_id: &[u8; DEVICE_ID], random: Random) -> Result<Self> {
+        let client = Self { device: Device::open(store, account_id, device_id, random) };
+        client.identity()?;
+        Ok(client)
+    }
+
+    pub fn device(&mut self) -> &mut Device {
+        &mut self.device
+    }
+
+    pub fn peer(&self) -> Peer {
+        Peer { account_id: self.device.account_id().to_vec(), device_id: *self.device.device_id() }
+    }
+
+    fn new_identity(&mut self) -> Result<(signature::PrivateKey, Vec<u8>)> {
+        let seeds: Zeroizing<[u8; 64]> = Zeroizing::new(self.device.random());
+        let mut batch = Batch::new();
+        batch.put(IDENTITY, b"", &seeds[..]);
+        self.device.write(batch)?;
+        self.identity()
+    }
+
+    fn identity(&self) -> Result<(signature::PrivateKey, Vec<u8>)> {
+        let record = self.device.record(IDENTITY, b"")?.ok_or(Error::State)?;
+        let mut reader = Reader::new(&record);
+        let key = signature::PrivateKey { ed25519: Zeroizing::new(reader.array()?), ml_dsa: Zeroizing::new(reader.array()?) };
+        reader.finish()?;
+        let public_key = signature::public_key(&key)?;
+        Ok((key, public_key))
+    }
+
+    pub fn identity_public_key(&self) -> Result<Vec<u8>> {
+        Ok(self.identity()?.1)
+    }
+
+    // Own published keys
+
+    fn own_keys(&self) -> Result<OwnKeys> {
+        let mut keys = OwnKeys { setup: Vec::new(), receive: Vec::new() };
+        for (_, record) in self.device.records(OWN_SETUP)? {
+            let mut reader = Reader::new(&record);
+            let public = SetupKey::decode(reader.vec(0, 1 << 16)?)?;
+            keys.setup.push((public, SetupPrivateKey { x25519: Zeroizing::new(reader.array()?), ml_kem: Zeroizing::new(reader.array()?), frodo: Zeroizing::new(reader.array()?) }));
+        }
+        for (_, record) in self.device.records(OWN_RECEIVE)? {
+            let mut reader = Reader::new(&record);
+            let public = ReceiveKey::decode(reader.vec(0, 1 << 16)?)?;
+            keys.receive.push((public, ReceivePrivateKey { x25519: Zeroizing::new(reader.array()?), ml_kem: Zeroizing::new(reader.array()?) }));
+        }
+        Ok(keys)
+    }
+
+    fn owner(&self, serial: u32, now: u64, lifetime: u64) -> Owner {
+        Owner { account_id: self.device.account_id().to_vec(), device_id: *self.device.device_id(), serial, not_before: now, not_after: now + lifetime }
+    }
+
+    /// Publishes what is due and deletes private keys that are no longer needed.
+    /// `queue_empty` says that the device has emptied its packet queue since the last call,
+    /// which is when expired private keys may go (section 5.2).
+    pub fn maintenance(&mut self, now: u64, queue_empty: bool) -> Result<Maintenance> {
+        let keys = self.own_keys()?;
+        let (identity, public_key) = self.identity()?;
+        let mut out = Maintenance::default();
+        let mut batch = Batch::new();
+
+        let newest = keys.receive.iter().map(|(key, _)| &key.owner).max_by_key(|owner| owner.serial);
+        if newest.is_none_or(|owner| now.saturating_sub(owner.not_before) >= RECEIVE_KEY_RENEWAL) {
+            let serial = newest.map_or(1, |owner| owner.serial + 1);
+            let private = ReceivePrivateKey { x25519: Zeroizing::new(self.device.random()), ml_kem: Zeroizing::new(self.device.random()) };
+            let key = private.public(self.owner(serial, now, RECEIVE_KEY_LIFETIME))?;
+            let encoded = key.encode()?;
+            let mut record = Zeroizing::new(vec(&encoded));
+            record.extend_from_slice(&private.x25519[..]);
+            record.extend_from_slice(&private.ml_kem[..]);
+            batch.put(OWN_RECEIVE, &key.id()?, &record);
+            out.receive_key = Some(Published { signature: key.sign(&identity, &public_key, &self.device.random())?, encoded });
+        }
+        let newest = keys.setup.iter().map(|(key, _)| &key.owner).max_by_key(|owner| owner.serial);
+        if newest.is_none_or(|owner| now.saturating_sub(owner.not_before) >= SETUP_KEY_RENEWAL) {
+            let serial = newest.map_or(1, |owner| owner.serial + 1);
+            let private = SetupPrivateKey { x25519: Zeroizing::new(self.device.random()), ml_kem: Zeroizing::new(self.device.random()), frodo: Zeroizing::new(self.device.random()) };
+            let key = private.public(self.owner(serial, now, SETUP_KEY_LIFETIME))?;
+            let encoded = key.encode()?;
+            let mut record = Zeroizing::new(vec(&encoded));
+            record.extend_from_slice(&private.x25519[..]);
+            record.extend_from_slice(&private.ml_kem[..]);
+            record.extend_from_slice(&private.frodo[..]);
+            batch.put(OWN_SETUP, &key.id()?, &record);
+            out.setup_key = Some(Published { signature: key.sign(&identity, &public_key, &self.device.random())?, encoded });
+        }
+        if queue_empty {
+            for (key, _) in keys.receive.iter().filter(|(key, _)| key.owner.not_after < now) {
+                batch.delete(OWN_RECEIVE, &key.id()?);
+            }
+            for (key, _) in keys.setup.iter().filter(|(key, _)| key.owner.not_after < now) {
+                batch.delete(OWN_SETUP, &key.id()?);
+            }
+        }
+        if !batch.is_empty() {
+            self.device.write(batch)?;
+        }
+        out.policy_expired = self.policy()?.is_none_or(|policy| now > policy.expires);
+        Ok(out)
+    }
+
+    fn current_receive_key_id(&self) -> Result<[u8; 32]> {
+        let keys = self.own_keys()?;
+        keys.receive.iter().max_by_key(|(key, _)| key.owner.serial).ok_or(Error::State)?.0.id()
+    }
+
+    // Policy and checkpoints
+
+    pub fn accept_policy(&mut self, signed: &[u8], roots: &[Vec<u8>], now: u64) -> Result<u64> {
+        let held = self.policy()?.map_or(0, |policy| policy.serial);
+        let policy = policy::accept(signed, roots, held, now)?;
+        let mut batch = Batch::new();
+        batch.put(POLICY, b"", &policy.encode()?);
+        self.device.write(batch)
+    }
+
+    pub fn policy(&self) -> Result<Option<Policy>> {
+        self.device.record(POLICY, b"")?.map(|record| Policy::decode(&record)).transpose()
+    }
+
+    /// The policy, if it lets this client write with a suite it implements.
+    fn writing_policy(&self) -> Result<Policy> {
+        let policy = self.policy()?.ok_or(Error::State)?;
+        if policy.write_suites_for(FLOOR).is_empty() {
+            return Err(Error::State);
+        }
+        Ok(policy)
+    }
+
+    /// Accepts a checkpoint: signed by the log, cosigned by a quorum, and an extension of
+    /// the one held. `consistency` is ignored for the first checkpoint.
+    pub fn accept_checkpoint(&mut self, note: &[u8], consistency: &[Hash], now: u64) -> Result<u64> {
+        let policy = self.policy()?.ok_or(Error::State)?;
+        let new = checkpoint::verify(note, &policy, now)?;
+        if let Some(held) = self.checkpoint()? {
+            checkpoint::extends(&held, &new, consistency)?;
+        }
+        let mut record = vec(new.origin.as_bytes());
+        record.extend_from_slice(&new.size.to_be_bytes());
+        record.extend_from_slice(&new.root);
+        let mut batch = Batch::new();
+        batch.put(CHECKPOINT, b"", &record);
+        self.device.write(batch)
+    }
+
+    pub fn checkpoint(&self) -> Result<Option<Checkpoint>> {
+        let Some(record) = self.device.record(CHECKPOINT, b"")? else {
+            return Ok(None);
+        };
+        let mut reader = Reader::new(&record);
+        let origin = String::from_utf8(reader.vec(1, 255)?.to_vec()).map_err(|_| Error::Input)?;
+        let checkpoint = Checkpoint { origin, size: reader.u64()?, root: reader.array()? };
+        reader.finish()?;
+        Ok(Some(checkpoint))
+    }
+
+    // Device lists
+
+    fn listed(&self, account_id: &[u8]) -> Result<Option<Listed>> {
+        self.device.record(DIRECTORY, account_id)?.map(|record| Listed::decode(&record)).transpose()
+    }
+
+    pub fn device_list(&self, account_id: &[u8]) -> Result<Option<DeviceList>> {
+        Ok(self.listed(account_id)?.map(|listed| listed.list))
+    }
+
+    /// Accepts entries of an account's device list, in order, and optionally a transparency
+    /// proof for the resulting list against the checkpoint held. Entries already held are
+    /// compared; a different entry at a position already held is a fork and raises an alert.
+    pub fn accept_list(&mut self, account_id: &[u8], entries: &[(Vec<u8>, Vec<u8>)], proof: Option<&AccountProof>) -> Result<ListChange> {
+        let own = account_id == self.device.account_id();
+        let mut held = self.listed(account_id)?;
+        let mut change = ListChange::default();
+        let before: Vec<[u8; DEVICE_ID]> = held.as_ref().map(|listed| listed.list.active.iter().map(|member| member.device_id).collect()).unwrap_or_default();
+        for (encoded, signed) in entries {
+            let entry = Entry::decode(encoded)?;
+            if entry.account_id != account_id {
+                return Err(Error::Rejected);
+            }
+            match &mut held {
+                None => {
+                    let list = if entry.era == 0 { DeviceList::start(encoded, signed, None)? } else { DeviceList::start_first_seen(encoded, signed)? };
+                    held = Some(Listed { list, proved: None });
+                }
+                Some(listed) if entry.era == listed.list.era && entry.seq <= listed.list.seq => {
+                    if listed.list.heads[entry.seq as usize] != entry_hash(encoded, signed) {
+                        self.alert(b"device list fork")?;
+                        return Err(Error::Rejected);
+                    }
+                }
+                Some(listed) if entry.seq == 0 && Some(entry.era) == listed.list.era.checked_add(1) => {
+                    let list = DeviceList::start(encoded, signed, Some(&listed.list))?;
+                    held = Some(Listed { list, proved: None });
+                    change.new_era = true;
+                }
+                Some(listed) => listed.list.apply(encoded, signed)?,
+            }
+        }
+        let mut listed = held.ok_or(Error::Input)?;
+        if let Some(proof) = proof {
+            let checkpoint = self.checkpoint()?.ok_or(Error::State)?;
+            let state = AccountState { account_id, era: listed.list.era, seq: listed.list.seq, entry_hash: &listed.list.head, genesis_hash: &listed.list.genesis };
+            transparency::verify_account(checkpoint.size, &checkpoint.root, &state, proof)?;
+            listed.proved = Some(listed.list.seq);
+        } else if own {
+            // The device signs or verifies its own account's entries itself; the daily
+            // self-check against the log is separate.
+            listed.proved = Some(listed.list.seq);
+        }
+        let after: Vec<[u8; DEVICE_ID]> = listed.list.active.iter().map(|member| member.device_id).collect();
+        change.added = after.iter().filter(|id| !before.contains(id)).copied().collect();
+        change.removed = before.iter().filter(|id| !after.contains(id)).copied().collect();
+        let mut batch = Batch::new();
+        batch.put(DIRECTORY, account_id, &listed.encode());
+        self.device.write(batch)?;
+        // Sessions with devices that left the account are destroyed.
+        for device_id in &change.removed {
+            self.device.drop_peer(&Peer { account_id: account_id.to_vec(), device_id: *device_id })?;
+        }
+        Ok(change)
+    }
+
+    /// The daily check of the device's own account (section 12.4): the log must record
+    /// exactly the list this device holds.
+    pub fn check_own_account(&mut self, proof: &AccountProof) -> Result<()> {
+        let listed = self.listed(self.device.account_id())?.ok_or(Error::State)?;
+        let checkpoint = self.checkpoint()?.ok_or(Error::State)?;
+        let state = AccountState { account_id: self.device.account_id(), era: listed.list.era, seq: listed.list.seq, entry_hash: &listed.list.head, genesis_hash: &listed.list.genesis };
+        if transparency::verify_account(checkpoint.size, &checkpoint.root, &state, proof).is_err() {
+            self.alert(b"own account differs in the log")?;
+            return Err(Error::Rejected);
+        }
+        Ok(())
+    }
+
+    fn append_own(&mut self, device_id: [u8; DEVICE_ID], action: EntryAction, now: u64) -> Result<Published> {
+        let account_id = self.device.account_id().to_vec();
+        let mut listed = self.listed(&account_id)?.ok_or(Error::State)?;
+        let (identity, public_key) = self.identity()?;
+        let entry = Entry { account_id: account_id.clone(), era: listed.list.era, seq: listed.list.seq + 1, previous: listed.list.head, previous_era_head: [0; 64], device_id, signer: *self.device.device_id(), time: now, action };
+        let encoded = entry.encode()?;
+        let signed = entry.sign(&identity, &public_key, &self.device.random())?;
+        listed.list.apply(&encoded, &signed)?;
+        listed.proved = Some(listed.list.seq);
+        let mut batch = Batch::new();
+        batch.put(DIRECTORY, &account_id, &listed.encode());
+        self.device.write(batch)?;
+        Ok(Published { encoded, signature: signed })
+    }
+
+    /// Adds a device to this account. The caller has completed the linking procedure.
+    pub fn add_device(&mut self, device_id: [u8; DEVICE_ID], identity_public_key: &[u8], now: u64) -> Result<Published> {
+        self.append_own(device_id, EntryAction::Add { identity: identity_public_key.to_vec(), suites: FLOOR.to_vec() }, now)
+    }
+
+    /// Removes a device from this account and destroys the sessions with it. The history
+    /// key must be rotated afterwards.
+    pub fn remove_device(&mut self, device_id: [u8; DEVICE_ID], now: u64) -> Result<Published> {
+        let published = self.append_own(device_id, EntryAction::Remove, now)?;
+        self.device.drop_peer(&Peer { account_id: self.device.account_id().to_vec(), device_id })?;
+        Ok(published)
+    }
+
+    /// Devices to send to for these accounts: active, confirmed by the log, and not this one.
+    pub fn recipients(&self, accounts: &[Vec<u8>]) -> Result<Vec<Peer>> {
+        let mut out = Vec::new();
+        for account_id in accounts {
+            let listed = self.listed(account_id)?.ok_or(Error::State)?;
+            for member in &listed.list.active {
+                let confirmed = listed.proved.is_some_and(|seq| member.added_seq <= seq);
+                let this = account_id == self.device.account_id() && &member.device_id == self.device.device_id();
+                if confirmed && !this && member.suites.contains(&SUITE) {
+                    out.push(Peer { account_id: account_id.clone(), device_id: member.device_id });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    // Published keys of others
+
+    /// Accepts the published keys of a device (section 5.4).
+    pub fn accept_keys(&mut self, peer: &Peer, setup_key: Option<(&[u8], &[u8])>, receive_key: Option<(&[u8], &[u8])>, now: u64) -> Result<u64> {
+        let listed = self.listed(&peer.account_id)?.ok_or(Error::State)?;
+        let (mut held_setup, mut held_receive) = self.peer_keys(peer)?;
+        if let Some((encoded, signed)) = setup_key {
+            let serial = held_setup.as_ref().map_or(0, |key| key.owner.serial);
+            let key = listed.list.accept_setup_key(encoded, signed, now, serial)?;
+            if key.owner.device_id != peer.device_id {
+                return Err(Error::Rejected);
+            }
+            held_setup = Some(key);
+        }
+        if let Some((encoded, signed)) = receive_key {
+            let serial = held_receive.as_ref().map_or(0, |key| key.owner.serial);
+            let key = listed.list.accept_receive_key(encoded, signed, now, serial)?;
+            if key.owner.device_id != peer.device_id {
+                return Err(Error::Rejected);
+            }
+            held_receive = Some(key);
+        }
+        let mut record = match &held_setup {
+            Some(key) => vec(&key.encode()?),
+            None => vec(&[]),
+        };
+        record.extend_from_slice(&match &held_receive {
+            Some(key) => vec(&key.encode()?),
+            None => vec(&[]),
+        });
+        let mut batch = Batch::new();
+        batch.put(PEER_KEYS, &crate::encoding::frame(&[&peer.account_id, &peer.device_id]), &record);
+        self.device.write(batch)
+    }
+
+    fn peer_keys(&self, peer: &Peer) -> Result<(Option<SetupKey>, Option<ReceiveKey>)> {
+        let Some(record) = self.device.record(PEER_KEYS, &crate::encoding::frame(&[&peer.account_id, &peer.device_id]))? else {
+            return Ok((None, None));
+        };
+        let mut reader = Reader::new(&record);
+        let setup = reader.vec(0, 1 << 16)?;
+        let receive = reader.vec(0, 1 << 16)?;
+        Ok((if setup.is_empty() { None } else { Some(SetupKey::decode(setup)?) }, if receive.is_empty() { None } else { Some(ReceiveKey::decode(receive)?) }))
+    }
+
+    // Alerts
+
+    fn alert(&mut self, reason: &[u8]) -> Result<()> {
+        let mut batch = Batch::new();
+        batch.put(ALERT, b"", reason);
+        self.device.write(batch)?;
+        Ok(())
+    }
+
+    /// The reason sending is stopped, if it is.
+    pub fn alerted(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.device.record(ALERT, b"")?.map(|record| record.to_vec()))
+    }
+
+    /// The user has resolved the alert.
+    pub fn clear_alert(&mut self) -> Result<u64> {
+        let mut batch = Batch::new();
+        batch.delete(ALERT, b"");
+        self.device.write(batch)
+    }
+
+    fn may_send(&self) -> Result<()> {
+        if self.alerted()?.is_some() {
+            Err(Error::State)
+        } else {
+            Ok(())
+        }
+    }
+
+    // Sessions
+
+    /// Creates the sending session to a device, with keys accepted before. `psk` is empty
+    /// except while linking. Returns the transcript of the setup.
+    pub fn prepare_session(&mut self, peer: &Peer, psk: &[u8], now: u64) -> Result<[u8; 64]> {
+        self.may_send()?;
+        let policy = self.writing_policy()?;
+        if !policy.allows_new_sessions(now) {
+            return Err(Error::State);
+        }
+        let own = self.listed(self.device.account_id())?;
+        let theirs = self.listed(&peer.account_id)?.ok_or(Error::State)?;
+        let member = theirs.list.member(&peer.device_id).ok_or(Error::Rejected)?;
+        let (setup_key, receive_key) = self.peer_keys(peer)?;
+        let setup_key = setup_key.ok_or(Error::State)?;
+        let receive_key = receive_key.filter(|key| key.owner.valid_at(now));
+        let (identity, public_key) = self.identity()?;
+        // While linking, the new device has no list of its own yet and states the one it
+        // was shown.
+        let own_list = own.as_ref().map_or(&theirs.list, |listed| &listed.list);
+        let claims = Claims {
+            sender_account_id: self.device.account_id().to_vec(),
+            sender_device_id: *self.device.device_id(),
+            sender_era: own_list.era,
+            sender_seq: own_list.seq,
+            sender_head: head32(&own_list.head),
+            recipient_era: theirs.list.era,
+            recipient_seq: theirs.list.seq,
+            recipient_head: head32(&theirs.list.head),
+        };
+        let identity_key_id = signature::identity_key_id(&member.identity)?;
+        let recipient = setup::Device { account_id: &peer.account_id, device_id: &peer.device_id, identity_key_id: &identity_key_id };
+        let randomness = Randomness { ephemeral: Zeroizing::new(self.device.random()), ml_kem: Zeroizing::new(self.device.random()), frodo: Zeroizing::new(self.device.random()), nonce: self.device.random(), signature: Zeroizing::new(self.device.random()) };
+        let sent = setup::send(&identity, &public_key, &claims, &recipient, &setup_key, receive_key.as_ref(), now, psk, &randomness)?;
+        let transcript = sent.transcript;
+        let receive_key_id = match &receive_key {
+            Some(key) => key.id()?,
+            None => [0u8; 32],
+        };
+        self.device.add_session(peer, sent, receive_key_id, now)?;
+        let mut batch = Batch::new();
+        batch.put(DEEP_STEP, &crate::encoding::frame(&[&peer.account_id, &peer.device_id]), &now.to_be_bytes());
+        self.device.write(batch)?;
+        Ok(transcript)
+    }
+
+    /// What this device tells `peer` about the lists it sees.
+    fn state_for(&self, peer: &Peer) -> Result<State> {
+        let own = self.listed(self.device.account_id())?.ok_or(Error::State)?;
+        let theirs = self.listed(&peer.account_id)?.ok_or(Error::State)?;
+        let mut sender_receive_key = [0u8; 8];
+        sender_receive_key.copy_from_slice(&self.current_receive_key_id()?[..8]);
+        Ok(State {
+            sender_era: own.list.era,
+            sender_seq: own.list.seq,
+            sender_head: head16(&own.list.head),
+            recipient_era: theirs.list.era,
+            recipient_seq: theirs.list.seq,
+            recipient_head: head16(&theirs.list.head),
+            sender_receive_key,
+        })
+    }
+
+    /// Takes the steps that are due on the sessions to these devices, oldest epochs first,
+    /// at most 16 (section 7.4). Returns the devices whose next packet carries a step.
+    fn take_steps(&mut self, recipients: &[Peer], policy: &Policy, now: u64) -> Result<Vec<Peer>> {
+        let mut due = Vec::new();
+        let mut pending = Vec::new();
+        for (peer, _, started, waiting) in self.device.sessions()? {
+            if !recipients.contains(&peer) {
+                continue;
+            }
+            if waiting {
+                pending.push(peer);
+                continue;
+            }
+            let (_, receive_key) = self.peer_keys(&peer)?;
+            let Some(receive_key) = receive_key.filter(|key| key.owner.valid_at(now)) else {
+                continue;
+            };
+            if self.device.step_due(&peer, &receive_key.id()?, now)? {
+                due.push((started, peer, receive_key));
+            }
+        }
+        due.sort_by_key(|(started, ..)| *started);
+        due.truncate(crate::device::STEPS_PER_MESSAGE);
+        for (_, peer, receive_key) in due {
+            let name = crate::encoding::frame(&[&peer.account_id, &peer.device_id]);
+            let last_deep = self.device.record(DEEP_STEP, &name)?.and_then(|record| record[..].try_into().ok().map(u64::from_be_bytes)).unwrap_or(0);
+            let deep = policy.deep_step_days > 0 && now.saturating_sub(last_deep) >= u64::from(policy.deep_step_days) * DAY;
+            let setup_key = if deep { self.peer_keys(&peer)?.0.filter(|key| key.owner.valid_at(now)) } else { None };
+            self.device.step(&peer, &receive_key, setup_key.as_ref(), now)?;
+            if setup_key.is_some() {
+                let mut batch = Batch::new();
+                batch.put(DEEP_STEP, &name, &now.to_be_bytes());
+                self.device.write(batch)?;
+            }
+            pending.push(peer);
+        }
+        Ok(pending)
+    }
+
+    /// Sends a message to every device of these accounts. The sender's own account is among
+    /// them, so that its other devices receive the message too.
+    pub fn send(&mut self, conversation_id: &[u8], accounts: &[Vec<u8>], retention: u8, content: &Content, now: u64) -> Result<Outgoing> {
+        self.may_send()?;
+        let policy = self.writing_policy()?;
+        let recipients = self.recipients(accounts)?;
+        let stepping = self.take_steps(&recipients, &policy, now)?;
+        // A state section goes with every step or setup, and with the first packet after
+        // what this device would say has changed.
+        let mut states = Vec::new();
+        let mut batch = Batch::new();
+        for peer in &recipients {
+            if !self.device.has_session(peer)? {
+                continue;
+            }
+            let state = self.state_for(peer)?;
+            let name = crate::encoding::frame(&[&peer.account_id, &peer.device_id]);
+            let last = self.device.record(STATE_SENT, &name)?;
+            if stepping.contains(peer) || last.is_none_or(|last| last[..] != state.encode()[..]) {
+                batch.put(STATE_SENT, &name, &state.encode());
+                states.push((peer.clone(), state));
+            }
+        }
+        if !batch.is_empty() {
+            self.device.write(batch)?;
+        }
+        self.device.send(conversation_id, retention, content, &recipients, &states)
+    }
+
+    // Receiving
+
+    fn compare(&mut self, account_id: &[u8], era: u32, seq: u32, head: &[u8], actions: &mut Vec<Action>) -> Result<()> {
+        let Some(listed) = self.listed(account_id)? else {
+            actions.push(Action::FetchList(account_id.to_vec()));
+            return Ok(());
+        };
+        if era != listed.list.era || seq > listed.list.seq {
+            actions.push(Action::FetchList(account_id.to_vec()));
+        } else if listed.list.heads[seq as usize][..head.len()] != *head {
+            let reason = [&b"device list differs for "[..], account_id].concat();
+            self.alert(&reason)?;
+            actions.push(Action::Alert(reason));
+        }
+        Ok(())
+    }
+
+    /// Section 12.5 for a state section.
+    fn check_state(&mut self, from: &Peer, state: &State, actions: &mut Vec<Action>) -> Result<()> {
+        let own = self.device.account_id().to_vec();
+        self.compare(&own, state.recipient_era, state.recipient_seq, &state.recipient_head, actions)?;
+        self.compare(&from.account_id, state.sender_era, state.sender_seq, &state.sender_head, actions)?;
+        let (_, receive_key) = self.peer_keys(from)?;
+        let known = match receive_key {
+            Some(key) => key.id()?[..8] == state.sender_receive_key,
+            None => false,
+        };
+        if !known {
+            actions.push(Action::FetchKeys(from.clone()));
+        }
+        Ok(())
+    }
+
+    fn ignored(&self, peer: &Peer, now: u64) -> Result<bool> {
+        let name = crate::encoding::frame(&[&peer.account_id, &peer.device_id]);
+        Ok(self.device.record(IGNORED, &name)?.and_then(|record| record[..].try_into().ok().map(u64::from_be_bytes)).is_some_and(|until| now < until))
+    }
+
+    /// Sections 7.3 and 12.5 for a setup carried by a packet.
+    fn accept_setup(&mut self, from: &Peer, (header, sealed): (&[u8], &[u8]), psk: &[u8], known_account: bool, now: u64, actions: &mut Vec<Action>) -> Result<[u8; 64]> {
+        let policy = self.policy()?.ok_or(Error::State)?;
+        if !policy.may_read(SUITE) {
+            return Err(Error::Rejected);
+        }
+        if self.ignored(from, now)? {
+            return Err(Error::Rejected);
+        }
+        let decoded = setup::Header::decode(header)?;
+        if !known_account {
+            // A setup costs three decapsulations before its sender is known.
+            let record = self.device.record(UNKNOWN_SETUPS, b"")?;
+            let mut times: Vec<u64> = record.map(|record| record.chunks_exact(8).filter_map(|chunk| chunk.try_into().ok().map(u64::from_be_bytes)).collect()).unwrap_or_default();
+            times.retain(|time| now.saturating_sub(*time) < HOUR);
+            if times.len() >= UNKNOWN_SETUPS_PER_HOUR {
+                return Err(Error::Waiting);
+            }
+            times.push(now);
+            let mut batch = Batch::new();
+            batch.put(UNKNOWN_SETUPS, b"", &times.iter().flat_map(|time| time.to_be_bytes()).collect::<Vec<u8>>());
+            self.device.write(batch)?;
+        }
+        let keys = self.own_keys()?;
+        let (setup_key, setup_private_key) = keys.setup_key(&decoded.setup_key_id).ok_or(Error::Rejected)?;
+        let receive_key = if decoded.receive_key_id == [0u8; 32] { None } else { Some(keys.receive_key(&decoded.receive_key_id).ok_or(Error::Rejected)?) };
+        let public_key = self.identity()?.1;
+        let identity_key_id = signature::identity_key_id(&public_key)?;
+        let own = Own { device: setup::Device { account_id: self.device.account_id(), device_id: self.device.device_id(), identity_key_id: &identity_key_id }, setup_key, setup_private_key, receive_key };
+        let opened = setup::receive(header, sealed, &own, now, psk)?;
+
+        // Step 5: the sender's device, from the sender's device list.
+        if opened.claims.sender_account_id != from.account_id || opened.claims.sender_device_id != from.device_id {
+            return Err(Error::Rejected);
+        }
+        let Some(listed) = self.listed(&from.account_id)? else {
+            actions.push(Action::FetchList(from.account_id.clone()));
+            return Err(Error::Waiting);
+        };
+        let Some(member) = listed.list.member(&from.device_id) else {
+            if opened.claims.sender_era != listed.list.era || opened.claims.sender_seq > listed.list.seq {
+                actions.push(Action::FetchList(from.account_id.clone()));
+                return Err(Error::Waiting);
+            }
+            return Err(Error::Rejected);
+        };
+        let identity = member.identity.clone();
+        let accepted = match opened.verify(&identity) {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                let mut batch = Batch::new();
+                batch.put(IGNORED, &crate::encoding::frame(&[&from.account_id, &from.device_id]), &(now + HOUR).to_be_bytes());
+                self.device.write(batch)?;
+                return Err(error);
+            }
+        };
+        // Step 6: what the sender believes about this account, and about its own.
+        let own_account = self.device.account_id().to_vec();
+        if self.listed(&own_account)?.is_some() {
+            self.compare(&own_account, accepted.claims.recipient_era, accepted.claims.recipient_seq, &accepted.claims.recipient_head, actions)?;
+            self.compare(&from.account_id, accepted.claims.sender_era, accepted.claims.sender_seq, &accepted.claims.sender_head, actions)?;
+        }
+        let transcript = accepted.transcript;
+        self.device.accept_setup(from, &accepted, now)?;
+        Ok(transcript)
+    }
+
+    /// Accepts the setup of a packet without opening the packet, and returns its
+    /// transcript. Used while linking, where the setup mixes in the secret of the code.
+    pub fn accept_linking_setup(&mut self, from: &Peer, packet: &[u8], psk: &[u8], now: u64) -> Result<[u8; 64]> {
+        let parsed = Packet::decode(packet)?;
+        let (header, sealed) = parsed.setup.ok_or(Error::Input)?;
+        self.accept_setup(from, (header, sealed), psk, true, now, &mut Vec::new())
+    }
+
+    /// Processes the packet of a message. `known_account` says whether the user has a
+    /// conversation with the sending account, which the application knows.
+    pub fn receive(&mut self, delivery: &Delivery, known_account: bool, now: u64) -> Result<Inbound> {
+        let mut actions = Vec::new();
+        let parsed = Packet::decode(delivery.packet)?;
+        if let Some((header, sealed)) = parsed.setup {
+            match self.accept_setup(delivery.from, (header, sealed), b"", known_account, now, &mut actions) {
+                // A setup seen before is refused; the packet may still be new.
+                Ok(_) | Err(Error::Rejected) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        // A device that has left its account is not listened to.
+        if let Some(listed) = self.listed(&delivery.from.account_id)? {
+            if listed.list.removed.contains(&delivery.from.device_id) {
+                return Err(Error::Rejected);
+            }
+        }
+        let keys = self.own_keys()?;
+        let incoming = self.device.receive(delivery, &keys, now)?;
+        if let Some(state) = incoming.content_key.state.clone() {
+            self.check_state(delivery.from, &state, &mut actions)?;
+        }
+        Ok(Inbound { incoming, actions })
+    }
+
+    /// Tries the packets kept for a session again.
+    pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
+        let keys = self.own_keys()?;
+        self.device.retry(from, sid, &keys, now)
+    }
+
+    /// After a restore (section 14.1): forgets the sending sessions and returns the devices
+    /// to create new ones with. New keys are published by the next `maintenance` call with
+    /// a time past the renewal, and the history key must be rotated.
+    pub fn recover_from_restore(&mut self) -> Result<Vec<Peer>> {
+        let peers = self.device.recover_from_restore()?;
+        let mut batch = Batch::new();
+        for peer in &peers {
+            batch.delete(STATE_SENT, &crate::encoding::frame(&[&peer.account_id, &peer.device_id]));
+        }
+        if !batch.is_empty() {
+            self.device.write(batch)?;
+        }
+        Ok(peers)
+    }
+}

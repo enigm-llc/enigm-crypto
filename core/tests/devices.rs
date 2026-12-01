@@ -63,6 +63,8 @@ fn an_account_grows_and_shrinks_through_signed_entries() {
     list.apply(&entry, &signed).unwrap();
     assert!(list.member(&first.id).is_none());
     assert_eq!((list.seq, list.active.len()), (4, 2));
+    assert_eq!(list.member(&third.id).unwrap().added_seq, 2);
+    assert_eq!(DeviceList::decode(&list.encode()).unwrap(), list);
 }
 
 #[test]

@@ -12,8 +12,9 @@ use crate::encoding::{frame, Reader};
 use crate::history::{Binding, Keyring};
 use crate::keys::{ReceiveKey, SetupKey, DEVICE_ID};
 use crate::message::{self, Content, ContentKey, Object, Outline, Recipient};
-use crate::packet::Packet;
-use crate::receiving::{PrivateKeys, Receiver};
+use crate::packet::{Packet, State};
+use crate::receiving::{PrivateKeys, Received, Receiver};
+use crate::sending::Outgoing as OutgoingPacket;
 use crate::sending::{Sender, StepRandomness, STEP_THRESHOLD_MAX, STEP_THRESHOLD_MIN};
 use crate::setup;
 use crate::store::{Batch, Random, Store};
@@ -212,7 +213,7 @@ impl Device {
 
     /// Encrypts a message and builds a packet for every recipient that has a session. All
     /// session changes and the content key are written before this returns.
-    pub fn send(&mut self, conversation_id: &[u8], retention: u8, content: &Content, recipients: &[Peer]) -> Result<Outgoing> {
+    pub fn send(&mut self, conversation_id: &[u8], retention: u8, content: &Content, recipients: &[Peer], states: &[(Peer, State)]) -> Result<Outgoing> {
         self.sendable()?;
         if recipients.len() > message::RECIPIENTS_MAX {
             return Err(Error::Input);
@@ -229,7 +230,7 @@ impl Device {
                 None => missing.push(peer.clone()),
             }
         }
-        let mut targets: Vec<_> = senders.iter_mut().map(|(peer, sender, nonce)| Recipient { sender, device_id: &peer.device_id, state: None, nonce: *nonce }).collect();
+        let mut targets: Vec<_> = senders.iter_mut().map(|(peer, sender, nonce)| Recipient { sender, device_id: &peer.device_id, state: states.iter().find(|(other, _)| other == &*peer).map(|(_, state)| state), nonce: *nonce }).collect();
         let packets = message::packets(&object, retention, &content_key, &mut targets)?;
 
         let mut batch = Batch::new();
@@ -276,7 +277,13 @@ impl Device {
                 sender_device_id: &from.device_id,
                 content_hash,
             };
-            Some(self.history()?.wrap(content_key, &binding, &nonce)?)
+            // A device that does not hold a history key yet keeps the content key and makes
+            // the capsule later (section 10.2).
+            match self.history() {
+                Ok(keyring) => Some(keyring.wrap(content_key, &binding, &nonce)?),
+                Err(Error::State) => None,
+                Err(error) => return Err(error),
+            }
         } else {
             None
         };
@@ -285,11 +292,104 @@ impl Device {
         Ok(capsule)
     }
 
+    /// The capsule of a kept message that was processed before this device had a history
+    /// key. Returns `None` if the message is not kept.
+    pub fn late_capsule(&mut self, conversation_id: &[u8], message_id: &[u8; 16], from: &Peer) -> Result<Option<[u8; 64]>> {
+        let name = message_name(conversation_id, message_id, from);
+        let record = self.store.get(MESSAGE, &name)?.ok_or(Error::State)?;
+        let mut stored = Stored::decode(&record)?;
+        if stored.retention != message::KEPT || stored.capsule.is_some() {
+            return Ok(stored.capsule);
+        }
+        let nonce = self.bytes();
+        let binding = Binding { account_id: &self.account_id, conversation_id, message_id, sender_account_id: &from.account_id, sender_device_id: &from.device_id, content_hash: &stored.content_hash };
+        stored.capsule = Some(self.history()?.wrap(&stored.key, &binding, &nonce)?);
+        let mut batch = Batch::new();
+        batch.put(MESSAGE, &name, &stored.encode());
+        self.store.commit(batch)?;
+        Ok(stored.capsule)
+    }
+
     /// Erases the local record of a message once its content has been shown and its capsule
     /// acknowledged, or once it has expired.
     pub fn forget(&mut self, conversation_id: &[u8], message_id: &[u8; 16], from: &Peer) -> Result<u64> {
         let mut batch = Batch::new();
         batch.delete(MESSAGE, &message_name(conversation_id, message_id, from));
+        self.store.commit(batch)
+    }
+
+    /// A packet that belongs to no message: a control payload, a history key, or nothing
+    /// but a step.
+    pub fn send_detached(&mut self, peer: &Peer, payload_type: u8, data: &[u8], state: Option<&State>) -> Result<(Vec<u8>, u64)> {
+        self.sendable()?;
+        let mut sender = self.sender(peer)?.ok_or(Error::State)?;
+        let nonce = self.bytes();
+        let packet = sender.packet(&OutgoingPacket { content_hash: None, recipient_device_id: &peer.device_id, state, payload_type, data, nonce })?;
+        let mut batch = Batch::new();
+        batch.put(SENDER, &peer.name(), &sender.encode());
+        Ok((packet, self.store.commit(batch)?))
+    }
+
+    /// Opens a packet that the service delivered on its own.
+    pub fn receive_detached(&mut self, from: &Peer, packet: &[u8], keys: &dyn PrivateKeys, now: u64) -> Result<(Received, u64)> {
+        let packet = Packet::decode(packet)?;
+        let session = from.session(&packet.sid);
+        let record = self.store.get(RECEIVER, &session)?.ok_or(Error::Waiting)?;
+        let mut receiver = Receiver::decode(&record)?;
+        let received = receiver.receive(&packet, None, &self.device_id, keys, now)?;
+        let mut batch = Batch::new();
+        batch.put(RECEIVER, &session, &receiver.encode());
+        Ok((received, self.store.commit(batch)?))
+    }
+
+    /// Peers this device has a sending session to, with the epoch, the time the epoch began
+    /// and whether a setup or step is still waiting for the service.
+    pub fn sessions(&self) -> Result<Vec<(Peer, u32, u64, bool)>> {
+        let mut out = Vec::new();
+        for (name, record) in self.store.list(SENDER)? {
+            let mut reader = Reader::new(&name);
+            let peer = Peer { account_id: reader.vec(0, 64)?.to_vec(), device_id: reader.vec(DEVICE_ID, DEVICE_ID)?.try_into().map_err(|_| Error::Input)? };
+            let sender = Sender::decode(&record)?;
+            out.push((peer, sender.epoch, sender.epoch_started, sender.setup.is_some() || sender.step.is_some()));
+        }
+        Ok(out)
+    }
+
+    /// Forgets the sessions with a device: the one that sends to it and those that receive
+    /// from it.
+    pub fn drop_peer(&mut self, peer: &Peer) -> Result<u64> {
+        let mut batch = Batch::new();
+        batch.delete(SENDER, &peer.name());
+        let sessions = Sessions::decode(self.store.get(RECEIVERS_OF, &peer.name())?.as_deref().map(|record| &record[..]))?;
+        for (sid, _) in &sessions.0 {
+            batch.delete(RECEIVER, &peer.session(sid));
+            batch.delete(WAITING, &peer.session(sid));
+        }
+        batch.delete(RECEIVERS_OF, &peer.name());
+        self.store.commit(batch)
+    }
+
+    pub fn account_id(&self) -> &[u8] {
+        &self.account_id
+    }
+
+    pub fn device_id(&self) -> &[u8; DEVICE_ID] {
+        &self.device_id
+    }
+
+    pub(crate) fn random<const N: usize>(&mut self) -> [u8; N] {
+        self.bytes()
+    }
+
+    pub(crate) fn record(&self, kind: u8, name: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        self.store.get(kind, name)
+    }
+
+    pub(crate) fn records(&self, kind: u8) -> Result<Vec<crate::store::Record>> {
+        self.store.list(kind)
+    }
+
+    pub(crate) fn write(&mut self, batch: Batch) -> Result<u64> {
         self.store.commit(batch)
     }
 

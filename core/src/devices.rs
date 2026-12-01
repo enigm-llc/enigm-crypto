@@ -136,6 +136,8 @@ pub struct Member {
     pub device_id: [u8; DEVICE_ID],
     pub identity: Vec<u8>,
     pub suites: Vec<u16>,
+    /// Sequence number of the entry that added the device.
+    pub added_seq: u32,
 }
 
 /// One era of an account, as far as it has been verified.
@@ -154,12 +156,25 @@ pub struct DeviceList {
     pub removed: Vec<[u8; DEVICE_ID]>,
     /// First entries of a next era that a device of this era has rejected.
     pub rejected: Vec<[u8; 64]>,
+    /// Entry hash at every sequence number, to answer what the list was at an earlier point.
+    pub heads: Vec<[u8; 64]>,
 }
 
 impl DeviceList {
     /// Starts an era from its first entry. `previous` is the era before it as the caller
     /// holds it, or `None` for era 0.
     pub fn start(encoded: &[u8], signed: &[u8], previous: Option<&DeviceList>) -> Result<Self> {
+        Self::begin(encoded, signed, previous, false)
+    }
+
+    /// Starts from the first entry of an era later than 0 for an account that has not been
+    /// seen before. Nothing ties it to the era before it, so the caller must have a
+    /// transparency proof for the resulting list before using it.
+    pub fn start_first_seen(encoded: &[u8], signed: &[u8]) -> Result<Self> {
+        Self::begin(encoded, signed, None, true)
+    }
+
+    fn begin(encoded: &[u8], signed: &[u8], previous: Option<&DeviceList>, first_seen: bool) -> Result<Self> {
         let entry = Entry::decode(encoded)?;
         let Action::Add { identity, suites } = &entry.action else {
             return Err(Error::Rejected);
@@ -167,6 +182,7 @@ impl DeviceList {
         let expected_previous_head = match previous {
             Some(list) if list.account_id == entry.account_id && list.era.checked_add(1) == Some(entry.era) => list.head,
             None if entry.era == 0 => [0u8; 64],
+            None if first_seen => entry.previous_era_head,
             _ => return Err(Error::Rejected),
         };
         if entry.seq != 0 || entry.previous != [0u8; 64] || entry.previous_era_head != expected_previous_head || entry.signer != entry.device_id {
@@ -185,9 +201,10 @@ impl DeviceList {
             seq: 0,
             head: genesis,
             genesis,
-            active: vec![Member { device_id: entry.device_id, identity: identity.clone(), suites: suites.clone() }],
+            active: vec![Member { device_id: entry.device_id, identity: identity.clone(), suites: suites.clone(), added_seq: 0 }],
             removed: Vec::new(),
             rejected: Vec::new(),
+            heads: vec![genesis],
         })
     }
 
@@ -212,7 +229,7 @@ impl DeviceList {
                 if known || self.active.len() >= DEVICES_PER_ACCOUNT {
                     return Err(Error::Rejected);
                 }
-                self.active.push(Member { device_id: entry.device_id, identity: identity.clone(), suites: suites.clone() });
+                self.active.push(Member { device_id: entry.device_id, identity: identity.clone(), suites: suites.clone(), added_seq: entry.seq });
             }
             Action::Update { suites } => {
                 if entry.signer != entry.device_id {
@@ -235,6 +252,7 @@ impl DeviceList {
         }
         self.seq = entry.seq;
         self.head = entry_hash(encoded, signed);
+        self.heads.push(self.head);
         Ok(())
     }
 }
@@ -281,5 +299,72 @@ impl DeviceList {
             return Err(Error::Rejected);
         }
         self.member(&owner.device_id).ok_or(Error::Rejected)
+    }
+}
+
+
+impl DeviceList {
+    /// The record kept in the store. It is read back without checking signatures again.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = vec![1u8];
+        out.extend_from_slice(&vec(&self.account_id));
+        out.extend_from_slice(&self.era.to_be_bytes());
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.extend_from_slice(&self.genesis);
+        out.push(self.active.len() as u8);
+        for member in &self.active {
+            out.extend_from_slice(&member.device_id);
+            out.extend_from_slice(&member.identity);
+            out.push(member.suites.len() as u8);
+            for suite in &member.suites {
+                out.extend_from_slice(&suite.to_be_bytes());
+            }
+            out.extend_from_slice(&member.added_seq.to_be_bytes());
+        }
+        let lists: [Vec<&[u8]>; 3] = [self.removed.iter().map(|id| &id[..]).collect(), self.rejected.iter().map(|hash| &hash[..]).collect(), self.heads.iter().map(|hash| &hash[..]).collect()];
+        for list in lists {
+            out.extend_from_slice(&(list.len() as u32).to_be_bytes());
+            for item in list {
+                out.extend_from_slice(item);
+            }
+        }
+        out
+    }
+
+    pub fn decode(record: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(record);
+        if reader.u8()? != 1 {
+            return Err(Error::Input);
+        }
+        let account_id = reader.vec(ACCOUNT_ID_MIN, ACCOUNT_ID_MAX)?.to_vec();
+        let era = reader.u32()?;
+        let seq = reader.u32()?;
+        let genesis = reader.array()?;
+        let mut active = Vec::new();
+        for _ in 0..reader.u8()? {
+            let device_id = reader.array()?;
+            let identity = reader.bytes(signature::PUBLIC_KEY)?.to_vec();
+            let count = reader.u8()? as usize;
+            let suites = (0..count).map(|_| reader.u16()).collect::<Result<Vec<_>>>()?;
+            active.push(Member { device_id, identity, suites, added_seq: reader.u32()? });
+        }
+        let mut removed = Vec::new();
+        for _ in 0..reader.u32()? {
+            removed.push(reader.array()?);
+        }
+        let mut rejected = Vec::new();
+        for _ in 0..reader.u32()? {
+            rejected.push(reader.array()?);
+        }
+        let mut heads: Vec<[u8; 64]> = Vec::new();
+        for _ in 0..reader.u32()? {
+            heads.push(reader.array()?);
+        }
+        reader.finish()?;
+        let head = *heads.last().ok_or(Error::Input)?;
+        if heads.len() != seq as usize + 1 || heads[0] != genesis || active.len() > DEVICES_PER_ACCOUNT {
+            return Err(Error::Input);
+        }
+        Ok(Self { account_id, era, seq, head, genesis, active, removed, rejected, heads })
     }
 }
