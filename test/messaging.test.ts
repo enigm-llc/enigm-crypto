@@ -585,3 +585,37 @@ test('the messaging layer uses nothing Hermes lacks', () => {
     assert.doesNotMatch(source, /\bTextDecoder\b|\bTextEncoder\b|\bBuffer\b|from 'node:/, file);
   }
 });
+
+test('a service can check published keys and read object headers', {skip: skip || skipWasm}, async () => {
+  const wasm = new Envelopes(await wasmBridge(readFileSync(WASM)));
+  const {directory, alice, bob, close} = await world('inspect');
+  try {
+    const list = await wasm.verifyDeviceList(bob.entries);
+    const identity = list.devices[0]!.identityPublicKey;
+    const setup = await wasm.verifyPublishedKey('setup', identity, bob.setupKey);
+    assert.deepEqual(setup.accountId, bob.accountId);
+    assert.deepEqual(setup.deviceId, bob.peer.deviceId);
+    const receive = await wasm.verifyPublishedKey('receive', identity, bob.receiveKey);
+    assert.deepEqual(receive.deviceId, bob.peer.deviceId);
+    assert.ok(receive.notAfter > receive.notBefore);
+    // Another device's identity key, a swapped kind and a changed key are refused.
+    const other = (await wasm.verifyDeviceList(alice.entries)).devices[0]!.identityPublicKey;
+    await assert.rejects(wasm.verifyPublishedKey('setup', other, bob.setupKey), {status: 'rejected'});
+    await assert.rejects(wasm.verifyPublishedKey('receive', identity, bob.setupKey));
+    const changed = Uint8Array.from(bob.receiveKey.encoded);
+    changed[changed.length - 1]! ^= 1;
+    await assert.rejects(wasm.verifyPublishedKey('receive', identity, {encoded: changed, signature: bob.receiveKey.signature}), {status: 'rejected'});
+
+    await alice.client.prepareSession(bob.peer, NOW);
+    const sent = await alice.client.send(CONVERSATION, [bob.accountId], text('header in clear, body not'), NOW);
+    const header = await wasm.inspectObject(sent.object);
+    assert.deepEqual(header.conversationId, CONVERSATION);
+    assert.deepEqual(header.messageId, sent.messageId);
+    assert.deepEqual(header.contentHash, sent.contentHash);
+    assert.deepEqual(header.from, alice.peer);
+    await assert.rejects(wasm.inspectObject(sent.object.subarray(0, 20)));
+  } finally {
+    close();
+    rmSync(directory, {recursive: true, force: true});
+  }
+});

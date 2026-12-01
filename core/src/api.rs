@@ -67,6 +67,8 @@ pub mod op {
     pub const ROOT_SIGN_POLICY: u16 = 31;
     pub const POLICY_ENCODE: u16 = 32;
     pub const POLICY_ASSEMBLE: u16 = 33;
+    pub const PUBLISHED_KEY_VERIFY: u16 = 34;
+    pub const OBJECT_INSPECT: u16 = 35;
 
     pub const CREATE: u16 = 100;
     pub const JOIN: u16 = 101;
@@ -492,6 +494,33 @@ pub fn verify(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
                     signatures.push((byte(parts.number(0)?)?, parts.bytes(1).to_vec()));
                 }
                 Ok(Results::default().bytes(&policy::Signed { policy: a.bytes(0).to_vec(), signatures }.encode()?).finish())
+            }
+            op::PUBLISHED_KEY_VERIFY => {
+                // kind (1 setup key, 2 receive key), identity key, key, signature
+                let a = Arguments::parse(input, 4)?;
+                let (owner, id, signed) = match a.number(0)? {
+                    1 => {
+                        let key = crate::keys::SetupKey::decode(a.bytes(2))?;
+                        let signed = key.verify(a.bytes(1), a.bytes(3));
+                        (key.owner.clone(), key.id()?, signed)
+                    }
+                    2 => {
+                        let key = crate::keys::ReceiveKey::decode(a.bytes(2))?;
+                        let signed = key.verify(a.bytes(1), a.bytes(3));
+                        (key.owner.clone(), key.id()?, signed)
+                    }
+                    _ => return Err(Error::Input),
+                };
+                if !signed {
+                    return Err(Error::Rejected);
+                }
+                Ok(Results::default().bytes(&owner.account_id).bytes(&owner.device_id).number(u64::from(owner.serial)).number(owner.not_before).number(owner.not_after).bytes(&id).finish())
+            }
+            #[cfg(feature = "frodo")]
+            op::OBJECT_INSPECT => {
+                let a = Arguments::parse(input, 1)?;
+                let seen = crate::message::inspect(a.bytes(0))?;
+                Ok(Results::default().bytes(&seen.conversation_id).bytes(&seen.message_id).bytes(&seen.account_id).bytes(&seen.device_id).number(u64::from(seen.retention)).bytes(&seen.content_hash).finish())
             }
             op::IDENTITY_PUBLIC_KEY => {
                 let a = Arguments::parse(input, 1)?;

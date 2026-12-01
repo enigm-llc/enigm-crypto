@@ -111,6 +111,8 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 31 root sign policy | root key seeds, policy, 32 random bytes | signature |
 | 32 policy encode | serial, issued, expires, write suites, read suites, minimum version, deep step days, log keys (list of origin, key, not before, not after), witnesses (list of name, operator, type, key), quorum, post-quantum quorum, both quorum | policy |
 | 33 policy assemble | policy, signatures (list of root index and signature) | signed policy |
+| 34 published key verify | kind (1 setup key, 2 receive key), identity key, key, signature | account, device, serial, valid from, valid until, key identifier |
+| 35 object inspect | object | conversation, message identifier, sender account, sender device, retention, content hash |
 | 100 create | path, storage key, known generation, device secret, account, time, era, head of the previous era | device, entry, signature, setup key, signature, receive key, signature, generation |
 | 101 join | path, storage key, known generation, device secret, account, time | device, identity key, setup key, signature, receive key, signature, generation |
 | 102 open | path, storage key, known generation, device secret, account, device | restored, generation |
@@ -198,7 +200,7 @@ npm run build:android-core     # Android libraries, needs ANDROID_NDK_HOME
 
 ### Without a device
 
-Operations 1 to 33 need no device and no store: verification, identities,
+Operations 1 to 35 need no device and no store: verification, identities,
 one-shot envelopes, and what a service and its administrators do (the log,
 checkpoints, witness answers, root keys and policies). Built with the feature `frodo` alone, the core contains
 only them and compiles to WebAssembly:

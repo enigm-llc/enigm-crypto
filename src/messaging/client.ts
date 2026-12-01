@@ -3,6 +3,7 @@ import type {
   AccountProof, Action, Checkpoint, Content, Created, Delivery, EncryptedFile, HistoryRotation, Joined,
   ListChange, Maintenance, Notice, Opened, Packet, Peer, Policy, Published, Received, Retried, Sent,
   SignedEntry, State, StoreOptions, VerifiedDeviceList,
+  ObjectHeader, PublishedKeyOwner,
 } from './types.js';
 import {
   type Bytes, Op, chunks, concat, flag, frame, fromUtf8, number, optional, orEmpty, toFlag, toNumber,
@@ -117,6 +118,32 @@ export class Verifier {
       return {deviceId: at(fields, 0), identityPublicKey: at(fields, 1)};
     });
     return {era: toNumber(at(parts, 0)), seq: toNumber(at(parts, 1)), head: at(parts, 2), genesis: at(parts, 3), devices};
+  }
+
+  /**
+   * Checks a published setup or receive key against the identity key of the
+   * device and returns whom it names. A service calls this before it stores
+   * a key; a signature that does not verify is rejected.
+   */
+  async verifyPublishedKey(kind: 'setup' | 'receive', identityPublicKey: Bytes, key: Published): Promise<PublishedKeyOwner> {
+    const parts = await this.run(Op.publishedKeyVerify, [number(kind === 'setup' ? 1 : 2), identityPublicKey, key.encoded, key.signature]);
+    return {
+      accountId: at(parts, 0), deviceId: at(parts, 1), serial: toNumber(at(parts, 2)),
+      notBefore: toNumber(at(parts, 3)), notAfter: toNumber(at(parts, 4)), keyId: at(parts, 5),
+    };
+  }
+
+  /**
+   * Reads the clear header of a message object and computes its content
+   * hash, as a service does when it stores the object. Needs a core built
+   * with key establishment (the WebAssembly file has it).
+   */
+  async inspectObject(object: Bytes): Promise<ObjectHeader> {
+    const parts = await this.run(Op.objectInspect, [object]);
+    return {
+      conversationId: at(parts, 0), messageId: at(parts, 1), from: {accountId: at(parts, 2), deviceId: at(parts, 3)},
+      retention: toNumber(at(parts, 4)), contentHash: at(parts, 5),
+    };
   }
 }
 

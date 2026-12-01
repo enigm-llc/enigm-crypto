@@ -129,6 +129,8 @@ export const Op = {
   rootSignPolicy: 31,
   policyEncode: 32,
   policyAssemble: 33,
+  publishedKeyVerify: 34,
+  objectInspect: 35,
   create: 100,
   join: 101,
   open: 102,

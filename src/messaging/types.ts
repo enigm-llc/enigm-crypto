@@ -197,3 +197,22 @@ export interface VerifiedDeviceList {
   readonly genesis: Bytes;
   readonly devices: {readonly deviceId: Bytes; readonly identityPublicKey: Bytes}[];
 }
+
+/** Whom a published key names, read by a service before storing it. */
+export interface PublishedKeyOwner {
+  readonly accountId: Bytes;
+  readonly deviceId: Bytes;
+  readonly serial: number;
+  readonly notBefore: number;
+  readonly notAfter: number;
+  readonly keyId: Bytes;
+}
+
+/** The clear header of a message object and its content hash. */
+export interface ObjectHeader {
+  readonly conversationId: Bytes;
+  readonly messageId: Bytes;
+  readonly from: Peer;
+  readonly retention: number;
+  readonly contentHash: Bytes;
+}

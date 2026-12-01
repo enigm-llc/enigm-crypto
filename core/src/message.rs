@@ -183,6 +183,31 @@ pub fn content_hash_of(object: &[u8]) -> Result<[u8; 64]> {
     Ok(crate::encoding::hash(&crate::encoding::frame(&[&crate::encoding::label("content hash"), header, commitment, ciphertext])))
 }
 
+/// What a service reads from an object before it stores it. Nothing here is secret: the
+/// header is in clear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inspected {
+    pub conversation_id: Vec<u8>,
+    pub message_id: [u8; 16],
+    pub account_id: Vec<u8>,
+    pub device_id: [u8; DEVICE_ID],
+    pub retention: u8,
+    pub content_hash: [u8; 64],
+}
+
+pub fn inspect(object: &[u8]) -> Result<Inspected> {
+    let mut reader = Reader::new(object);
+    if reader.u8()? != 1 || reader.u16()? != SUITE {
+        return Err(Error::Input);
+    }
+    let conversation_id = reader.vec(CONVERSATION_ID_MIN, CONVERSATION_ID_MAX)?.to_vec();
+    let message_id = reader.array()?;
+    let account_id = reader.vec(ACCOUNT_ID_MIN, ACCOUNT_ID_MAX)?.to_vec();
+    let device_id = reader.array()?;
+    let retention = reader.u8()?;
+    Ok(Inspected { conversation_id, message_id, account_id, device_id, retention, content_hash: content_hash_of(object)? })
+}
+
 /// The message identifier in the header of a stored object.
 pub fn message_id_of(object: &[u8]) -> Result<[u8; 16]> {
     let mut reader = Reader::new(object);
