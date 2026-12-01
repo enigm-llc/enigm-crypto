@@ -50,6 +50,13 @@
       "require": "./dist-cjs/codecs/index.js",
       "default": "./dist/codecs/index.js"
     },
+    "./messaging": {
+      "types": "./dist/messaging/index.d.ts",
+      "react-native": "./dist-cjs/messaging/index.js",
+      "import": "./dist/messaging/index.js",
+      "require": "./dist-cjs/messaging/index.js",
+      "default": "./dist/messaging/index.js"
+    },
     "./sdk": {
       "types": "./dist/sdk/index.d.ts",
       "react-native": "./dist-cjs/sdk/index.js",

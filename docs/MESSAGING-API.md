@@ -1,0 +1,160 @@
+# Messaging API
+
+The messaging part of the library runs in a native core (`core/`, Rust). The
+TypeScript layer in `src/messaging` only encodes calls and decodes results;
+it holds no key and makes no protocol decision.
+
+```
+application
+    |  MessagingClient (TypeScript, typed)
+    |  Bridge.call(operation, bytes)
+native module (iOS, Android)
+    |  ecpqai_call (C, core/include/ecpqai.h)
+core (Rust): sessions, messages, history, device lists, policy,
+             transparency, encrypted store
+```
+
+## What the application provides
+
+- **A bridge.** An object with `call(operation, input)` that passes the bytes
+  to `ecpqai_call` in the native module and returns the result, or throws an
+  `EcPqaiError` with the status.
+- **A directory and a storage key.** The core keeps one SQLite file. Every
+  record in it is encrypted under a key derived from the 32-byte storage key,
+  which the platform seals with its hardware key and opens once per unlock.
+- **A device secret.** At least 32 random bytes created once and kept with
+  the storage key. The core mixes it into every random value it draws from
+  the operating system.
+- **The generation.** Every call that changes state returns a number. The
+  application writes it next to the storage key before it lets anything the
+  call produced leave the device, and passes it back when it opens the
+  store. A store that is behind that number was restored from a copy:
+  `open` reports it, sending is refused, and `recoverFromRestore` says which
+  sessions to create again.
+- **The network.** The core produces and consumes bytes. Fetching device
+  lists, keys, proofs, objects and packets, and uploading what a call
+  returns, is the application's work.
+
+## Order of calls
+
+Sending:
+
+1. `usePolicy`, `useCheckpoint` when new ones are available.
+2. `acceptList` with the entries and the proof of each account;
+   `acceptKeys` with the published keys of each device.
+3. `prepareSession` for devices without a session. This is done ahead of
+   need, on a schedule, never when a conversation is opened.
+4. `send`. Note the generation, then upload the object, the packets and the
+   capsule.
+5. `accepted` when the service confirms the packets of a device.
+6. `sendRemaining` for the devices listed in `missing`, once their sessions
+   exist.
+
+Receiving:
+
+1. `receive` for each packet of the queue. The status `waiting` means the
+   core kept the packet; call `retry` after later packets of that sender.
+2. Acknowledge the packet with the capsule that `receive` returned.
+3. Act on the returned actions: fetch a list or keys again, or show an alert.
+   After an alert the core refuses to send until `clearAlert`.
+4. `read` when the content is shown; `forget` afterwards. `readHistory`
+   opens older messages from their capsules.
+
+Regularly: `maintenance` (publish the keys it returns; rotate the history
+key if it says so), and `checkOwnAccount` once a day.
+
+## Statuses
+
+| Status | Meaning |
+| --- | --- |
+| `input` | A length or a field is outside what is allowed |
+| `rejected` | Authentication failed: a signature, a tag, a hash or a proof |
+| `key-mismatch` | A private key does not match the public key stored with it |
+| `waiting` | Cannot be processed yet; kept, to be tried again |
+| `state` | Not allowed now: no policy, an alert, a restored store, no session |
+| `storage` | The store could not be read or written |
+| `failed` | The call could not run at all |
+
+## Wire format
+
+Arguments and results are lists of byte strings, each preceded by its length
+as a 32-bit big-endian integer. A number is eight bytes, big-endian. A flag
+is one byte, 0 or 1. An absent value is an empty field. A list is such a
+framed list inside one field. A device is two fields: account identifier and
+device identifier. Times are milliseconds since the Unix epoch.
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| 1 identity key id | identity key | identifier |
+| 2 verify signature | identity key, purpose, message, signature | flag |
+| 3 verification code | first entry hash of each account | sixty digits |
+| 4 policy accept | signed policy, root keys (list), held serial, time | policy, serial, expiry |
+| 5 checkpoint verify | note, policy, time | origin, size, root |
+| 6 device list verify | entries (list of entry and signature) | era, seq, head, first entry hash, devices (list of device identifier and identity key) |
+| 100 create | path, storage key, known generation, device secret, account, time, era, head of the previous era | device, entry, signature, setup key, signature, receive key, signature, generation |
+| 101 join | path, storage key, known generation, device secret, account, time | device, identity key, setup key, signature, receive key, signature, generation |
+| 102 open | path, storage key, known generation, device secret, account, device | restored, generation |
+| 103 close | | |
+| 104 state | | generation, restored, account, device, identity key |
+| 110 maintenance | time, queue empty | receive key, signature, setup key, signature, rotate history, policy expired, generation |
+| 111 accept policy | signed policy, root keys, time | generation |
+| 112 accept checkpoint | note, consistency proof (hashes), time | generation |
+| 113 accept list | account, entries, proof or empty | new era, added devices, removed devices, generation |
+| 114 accept keys | device, setup key, signature, receive key, signature, time | generation |
+| 115 recipients | accounts (list) | devices (list) |
+| 116 prepare session | device, time | transcript, generation |
+| 117 send | conversation, accounts, retention, content type, sent at, body, time | object, content hash, message, packets (list of device and packet), missing devices, capsule, generation |
+| 118 send remaining | conversation, message, devices | packets, generation |
+| 119 accepted | device, epoch | generation |
+| 120 receive | device, conversation, message, content hash, packet, known account, time | retention, capsule, new, generation, actions |
+| 121 receive detached | device, packet, time | notice, extra, actions, generation |
+| 122 retry | device, first eight bytes of the packets, time | list of conversation, message, content hash, retention, capsule; generation |
+| 123 read | object, conversation, message, device | content type, sent at, body |
+| 124 read history | object, capsule, conversation, message, device | content type, sent at, body |
+| 125 late capsule | conversation, message, device | capsule, generation |
+| 126 forget | conversation, message, device | generation |
+| 130 link code | time, secret | code |
+| 131 link offer | code, identity key, setup key, signature, time | device, packet, transcript, generation |
+| 132 link accept | device, offer, secret, entries, setup key, signature, time | packet, digits, generation |
+| 133 link digits | device, answer, code, identity key, transcript of the offer, time | digits, generation |
+| 134 link finish | device, identity key, time | entry, signature, packet, generation |
+| 135 remove device | device identifier, time | entry, signature, generation |
+| 140 rotate history | | packets, new epoch, check, link, generation |
+| 141 confirm history | epoch, check, time | generation |
+| 150 alerted | | reason or empty |
+| 151 clear alert | | generation |
+| 152 recover from restore | | devices, generation |
+| 153 check own account | proof | |
+| 154 ask for session | device, session identifier, time | packet or empty, generation |
+| 160 file encrypt | data, file identifier, salt, file key | header, commitment, chunks (list), chunk list, file hash |
+| 161 file decrypt | file key, header, commitment, chunks, chunk list, file hash | data |
+
+A proof is seven fields: last event, map root, inclusion path (hashes), map
+value, left child, right child, and the ancestors as a list of key, value,
+sibling and a flag that says whether the path continues to the right.
+
+An action is a list whose first field is one byte: 1 fetch the device list of
+the account that follows; 2 fetch the keys of the device that follows;
+3 alert, with its reason.
+
+A notice is 0 nothing, 1 session dropped, 2 link offer, 3 link accept (the
+extra field is the transcript of the offer), 4 history key.
+
+## Building the core
+
+```sh
+cargo build --release --manifest-path core/Cargo.toml
+```
+
+produces `libecpqai_core` as a static and a dynamic library. The dynamic
+library exports only `ecpqai_*` and the `enigm_*` primitives; SQLite and the
+FrodoKEM reference code are inside it and not visible to the application.
+Ship the dynamic library, so that the application's own SQLite is never
+mixed with the one in the core.
+
+Tests of the TypeScript layer run the core as a separate process:
+
+```sh
+cargo build --release --example bridge --manifest-path core/Cargo.toml
+npm test
+```
