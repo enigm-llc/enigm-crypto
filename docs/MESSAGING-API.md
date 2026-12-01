@@ -91,6 +91,12 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 4 policy accept | signed policy, root keys (list), held serial, time | policy, serial, expiry |
 | 5 checkpoint verify | note, policy, time | origin, size, root |
 | 6 device list verify | entries (list of entry and signature) | era, seq, head, first entry hash, devices (list of device identifier and identity key) |
+| 7 identity public key | identity seeds (64 bytes) | identity key |
+| 8 sign | identity seeds, purpose, message, 32 random bytes | signature |
+| 9 setup key create | identity seeds, private part (208 bytes), account, device, serial, valid from, valid until, 32 random bytes | key, signature |
+| 10 envelope seal | identity seeds, recipient identity key, recipient key, its signature, context, payload, time, 204 random bytes | envelope |
+| 11 envelope sender | own identity key, own key, its private part, context, envelope, time | sender key identifier, transcript |
+| 12 envelope open | the same, then the sender's identity key | sender key identifier, transcript, payload |
 | 100 create | path, storage key, known generation, device secret, account, time, era, head of the previous era | device, entry, signature, setup key, signature, receive key, signature, generation |
 | 101 join | path, storage key, known generation, device secret, account, time | device, identity key, setup key, signature, receive key, signature, generation |
 | 102 open | path, storage key, known generation, device secret, account, device | restored, generation |
@@ -153,25 +159,30 @@ FrodoKEM reference code are inside it and not visible to the application.
 Ship the dynamic library, so that the application's own SQLite is never
 mixed with the one in the core.
 
-### Verifying only
+### Without a device
 
-Operations 1 to 6 need no device and no store. Built without the `messaging`
-feature, the core contains only them and compiles to WebAssembly:
+Operations 1 to 12 need no device and no store: verification, identities and
+one-shot envelopes. Built with the feature `frodo` alone, the core contains
+only them and compiles to WebAssembly:
 
 ```sh
-npm run build:wasm-core        # wasm/ecpqai-verify.wasm
+npm run build:wasm-core        # wasm/ecpqai-verify.wasm, needs Clang
 ```
 
 ```ts
-import {Verifier, wasmBridge} from '@enigm/crypto/messaging';
+import {Envelopes, wasmBridge} from '@enigm/crypto/messaging';
 
-const verifier = new Verifier(await wasmBridge(bytesOfTheWasmFile));
-const list = await verifier.verifyDeviceList(entries);
+const core = new Envelopes(await wasmBridge(bytesOfTheWasmFile));
+const list = await core.verifyDeviceList(entries);
+const envelope = await core.seal(seeds, recipientIdentity, recipientKey, context, payload, Date.now(), random(204));
 ```
 
 This is what a browser or a server uses to check device lists, policies and
-checkpoints. It cannot hold a session; every other operation answers
-`input`.
+checkpoints, and to exchange envelopes. In a browser the caller holds the
+private keys and supplies random bytes from `crypto.getRandomValues`. It
+cannot hold a session; every operation from 100 answers `input`.
+
+Without any feature the core only verifies (operations 1 to 8).
 
 Tests of the TypeScript layer run the core as a separate process:
 

@@ -120,6 +120,68 @@ export class Verifier {
   }
 }
 
+/** The key a one-shot envelope is encrypted to, as its owner holds it. */
+export interface EnvelopeKey {
+  /** The encoded key, as published. */
+  readonly encoded: Bytes;
+  /** 208 secret bytes: X25519 key, ML-KEM seed and FrodoKEM randomness. */
+  readonly privateKey: Bytes;
+}
+
+/**
+ * One-shot envelopes: a payload encrypted to a published key and signed by
+ * the sender, without a session. For uses outside messaging, where the keys
+ * are held by the caller. Random bytes are supplied by the caller, from the
+ * platform's generator.
+ */
+export class Envelopes extends Verifier {
+  /** The public key of an identity. `seeds` is 64 secret bytes: Ed25519 seed, then ML-DSA seed. */
+  async identityPublicKey(seeds: Bytes): Promise<Bytes> {
+    return at(await this.run(Op.identityPublicKey, [seeds]), 0);
+  }
+
+  /** A hybrid signature. `randomness` is 32 fresh random bytes. */
+  async sign(seeds: Bytes, purpose: string, message: Bytes, randomness: Bytes): Promise<Bytes> {
+    return at(await this.run(Op.sign, [seeds, utf8(purpose), message, randomness]), 0);
+  }
+
+  /**
+   * Publishes a key that envelopes can be sent to. `privateKey` is 208 fresh
+   * random bytes that the caller keeps; `randomness` is 32 more.
+   */
+  async createKey(seeds: Bytes, privateKey: Bytes, owner: {accountId: Bytes; deviceId: Bytes; serial: number; notBefore: number; notAfter: number}, randomness: Bytes): Promise<Published> {
+    const parts = await this.run(Op.setupKeyCreate, [
+      seeds, privateKey, owner.accountId, owner.deviceId, number(owner.serial), number(owner.notBefore),
+      number(owner.notAfter), randomness,
+    ]);
+    return {encoded: at(parts, 0), signature: at(parts, 1)};
+  }
+
+  /**
+   * Encrypts `payload` for the holder of `key`, which must be signed by
+   * `recipientIdentity`. `context` names the application, the purpose and the
+   * objects involved. `randomness` is 204 fresh random bytes.
+   */
+  async seal(seeds: Bytes, recipientIdentity: Bytes, key: Published, context: Bytes, payload: Bytes, now: number, randomness: Bytes): Promise<Bytes> {
+    return at(await this.run(Op.envelopeSeal, [seeds, recipientIdentity, key.encoded, key.signature, context, payload, number(now), randomness]), 0);
+  }
+
+  /** Who an envelope claims to come from. Nothing is authentic until `open` succeeds. */
+  async sender(ownIdentity: Bytes, key: EnvelopeKey, context: Bytes, envelope: Bytes, now: number): Promise<{identityKeyId: Bytes; transcript: Bytes}> {
+    const parts = await this.run(Op.envelopeSender, [ownIdentity, key.encoded, key.privateKey, context, envelope, number(now)]);
+    return {identityKeyId: at(parts, 0), transcript: at(parts, 1)};
+  }
+
+  /**
+   * Opens an envelope and verifies that `senderIdentity` signed it. Keep
+   * `transcript` to refuse the same envelope a second time.
+   */
+  async open(ownIdentity: Bytes, key: EnvelopeKey, context: Bytes, envelope: Bytes, now: number, senderIdentity: Bytes): Promise<{payload: Bytes; transcript: Bytes}> {
+    const parts = await this.run(Op.envelopeOpen, [ownIdentity, key.encoded, key.privateKey, context, envelope, number(now), senderIdentity]);
+    return {payload: at(parts, 2), transcript: at(parts, 1)};
+  }
+}
+
 /**
  * A device of an account. Every method that changes state returns the store's
  * generation; the application notes it outside the store before it lets

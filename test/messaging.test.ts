@@ -5,7 +5,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
-  EcPqaiError, MessagingClient, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
+  EcPqaiError, Envelopes, MessagingClient, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
   type Created, type Peer, type Published, type Sent,
 } from '../src/messaging/index.ts';
 import {chunks, number, toFlag, toNumber, utf8} from '../src/messaging/wire.ts';
@@ -356,7 +356,8 @@ test('the native bridge maps results and statuses, and refuses to work without t
 });
 
 // The verifying part as WebAssembly. Build it with
-//   cargo build --release --no-default-features --lib --target wasm32-unknown-unknown --manifest-path core/Cargo.toml
+//   CC_wasm32_unknown_unknown=clang cargo build --release --no-default-features --features frodo --lib \
+//     --target wasm32-unknown-unknown --manifest-path core/Cargo.toml
 const WASM = join(import.meta.dirname, '..', 'core', 'target', 'wasm32-unknown-unknown', 'release', 'ecpqai_core.wasm');
 const skipWasm = existsSync(WASM) && existsSync(BINARY) ? false : 'the WebAssembly core is not built';
 
@@ -398,5 +399,51 @@ test('the WebAssembly core verifies what the native core produced', {skip: skipW
   } finally {
     for (const bridge of [service.bridge, alice.bridge]) bridge.close();
     rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('one-shot envelopes work in WebAssembly and between the two cores', {skip: skipWasm}, async () => {
+  const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const context = utf8('enigm profile key grant v1');
+  const nativeBridge = new ProcessBridge();
+  try {
+    const browser = new Envelopes(await wasmBridge(readFileSync(WASM)));
+    const native = new Envelopes(nativeBridge);
+    const owner = (tag: number) => ({accountId: new Uint8Array(16).fill(tag), deviceId: new Uint8Array(16).fill(tag), serial: 1, notBefore: NOW - DAY, notAfter: NOW + DAY});
+
+    // Alice is in a browser, Bob on the native core.
+    const aliceSeeds = random(64);
+    const aliceIdentity = await browser.identityPublicKey(aliceSeeds);
+    const bobSeeds = random(64);
+    const bobIdentity = await native.identityPublicKey(bobSeeds);
+    const bobPrivate = random(208);
+    const bobKey = await native.createKey(bobSeeds, bobPrivate, owner(2), random(32));
+    assert.equal(await browser.verifySignature(bobIdentity, 'setup key', bobKey.encoded, bobKey.signature), true);
+
+    const envelope = await browser.seal(aliceSeeds, bobIdentity, bobKey, context, utf8('a profile key'), NOW, random(204));
+    const held = {encoded: bobKey.encoded, privateKey: bobPrivate};
+    const claimed = await native.sender(bobIdentity, held, context, envelope, NOW);
+    assert.deepEqual(claimed.identityKeyId, await native.identityKeyId(aliceIdentity));
+    const opened = await native.open(bobIdentity, held, context, envelope, NOW, aliceIdentity);
+    assert.equal(Buffer.from(opened.payload).toString(), 'a profile key');
+    assert.deepEqual(opened.transcript, claimed.transcript);
+
+    // The other direction: sealed natively, opened in the browser.
+    const alicePrivate = random(208);
+    const aliceKey = await browser.createKey(aliceSeeds, alicePrivate, owner(1), random(32));
+    const back = await native.seal(bobSeeds, aliceIdentity, aliceKey, context, utf8('thanks'), NOW, random(204));
+    const read = await browser.open(aliceIdentity, {encoded: aliceKey.encoded, privateKey: alicePrivate}, context, back, NOW, bobIdentity);
+    assert.equal(Buffer.from(read.payload).toString(), 'thanks');
+
+    // Another sender, another context, a key not signed by the expected identity.
+    await assert.rejects(native.open(bobIdentity, held, context, envelope, NOW, bobIdentity), {status: 'rejected'});
+    await assert.rejects(native.open(bobIdentity, held, utf8('other'), envelope, NOW, aliceIdentity), {status: 'rejected'});
+    await assert.rejects(browser.seal(aliceSeeds, aliceIdentity, bobKey, context, utf8('x'), NOW, random(204)), {status: 'rejected'});
+    // A signature made in the browser verifies natively.
+    const signature = await browser.sign(aliceSeeds, 'profile', utf8('statement'), random(32));
+    assert.equal(await native.verifySignature(aliceIdentity, 'profile', utf8('statement'), signature), true);
+    assert.equal(await native.verifySignature(aliceIdentity, 'other', utf8('statement'), signature), false);
+  } finally {
+    nativeBridge.close();
   }
 });

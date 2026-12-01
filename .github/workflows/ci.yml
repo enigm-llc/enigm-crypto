@@ -87,6 +87,8 @@ jobs:
       - run: cargo +1.99.0 clippy --manifest-path core/Cargo.toml --release --locked --all-targets -- -D warnings
       - run: cargo +1.99.0 test --manifest-path core/Cargo.toml --release --locked
       - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --example bridge
-      - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --lib --no-default-features --target wasm32-unknown-unknown
+      - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --lib --no-default-features --features frodo --target wasm32-unknown-unknown
+        env:
+          CC_wasm32_unknown_unknown: clang
       - run: node --import tsx --test test/messaging.test.ts
 

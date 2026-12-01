@@ -1,18 +1,24 @@
 //! Builds the FrodoKEM reference implementation kept in `vendor/frodokem`.
 
 fn main() {
-    // The reference code is only needed with sessions.
-    if std::env::var_os("CARGO_FEATURE_MESSAGING").is_none() {
+    // The reference code is only needed where keys are established.
+    if std::env::var_os("CARGO_FEATURE_FRODO").is_none() {
         return;
     }
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("x86_64") => "_AMD64_",
         Ok("x86") => "_X86_",
-        Ok("aarch64") | Ok("arm") => "_ARM_",
+        // The generic 32-bit configuration also serves WebAssembly.
+        Ok("aarch64") | Ok("arm") | Ok("wasm32") => "_ARM_",
         other => panic!("FrodoKEM is not configured for target architecture {other:?}"),
     };
     let root = "vendor/frodokem";
-    cc::Build::new()
+    let mut build = cc::Build::new();
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        // There is no C library for this target: a few declarations stand in for it.
+        build.include("wasm-include").flag("-ffreestanding");
+    }
+    build
         .file(format!("{root}/FrodoKEM/src/frodo1344.c"))
         .file(format!("{root}/FrodoKEM/src/util.c"))
         .file(format!("{root}/common/sha3/fips202.c"))

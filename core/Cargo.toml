@@ -9,9 +9,12 @@ description = "EC-PQAI version 1 core."
 
 [features]
 default = ["messaging"]
-# Sessions, messages, the store and FrodoKEM. Without it the crate only verifies: signatures,
-# device lists, policies, checkpoints and proofs. That part builds for WebAssembly.
-messaging = ["dep:rusqlite", "dep:getrandom"]
+# Key establishment: FrodoKEM, session setup, packets, one-shot envelopes. Builds for
+# WebAssembly with Clang.
+frodo = []
+# Sessions with their store, the device and the client. Without `frodo` and `messaging` the
+# crate only verifies: signatures, device lists, policies, checkpoints and proofs.
+messaging = ["frodo", "dep:rusqlite", "dep:getrandom"]
 
 [lib]
 # staticlib and cdylib for the applications, rlib for the tests.

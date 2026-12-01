@@ -16,8 +16,16 @@ use crate::checkpoint;
 use crate::devices::{verification_code, DeviceList};
 use crate::encoding::{frame, unframe};
 use crate::policy::{self, Policy};
+use zeroize::Zeroizing;
+
 use crate::signature;
 use crate::{Error, Result};
+#[cfg(feature = "frodo")]
+use crate::{
+    envelope,
+    keys::{Owner, SetupKey, SetupPrivateKey},
+    setup::Randomness,
+};
 #[cfg(feature = "messaging")]
 use crate::{
     client::{Action, Client, Notice, Published},
@@ -37,6 +45,12 @@ pub mod op {
     pub const POLICY_ACCEPT: u16 = 4;
     pub const CHECKPOINT_VERIFY: u16 = 5;
     pub const DEVICE_LIST_VERIFY: u16 = 6;
+    pub const IDENTITY_PUBLIC_KEY: u16 = 7;
+    pub const SIGN: u16 = 8;
+    pub const SETUP_KEY_CREATE: u16 = 9;
+    pub const ENVELOPE_SEAL: u16 = 10;
+    pub const ENVELOPE_SENDER: u16 = 11;
+    pub const ENVELOPE_OPEN: u16 = 12;
 
     pub const CREATE: u16 = 100;
     pub const JOIN: u16 = 101;
@@ -88,6 +102,23 @@ pub fn status(error: Error) -> u8 {
         Error::State => 5,
         Error::Storage => 6,
     }
+}
+
+/// An identity private key: the Ed25519 seed followed by the ML-DSA seed.
+fn identity(seeds: &[u8]) -> Result<signature::PrivateKey> {
+    let mut reader = crate::encoding::Reader::new(seeds);
+    let key = signature::PrivateKey { ed25519: Zeroizing::new(reader.array()?), ml_dsa: Zeroizing::new(reader.array()?) };
+    reader.finish()?;
+    Ok(key)
+}
+
+/// The private part of a setup key: X25519 key, ML-KEM seed, FrodoKEM randomness.
+#[cfg(feature = "frodo")]
+fn setup_private_key(bytes: &[u8]) -> Result<SetupPrivateKey> {
+    let mut reader = crate::encoding::Reader::new(bytes);
+    let key = SetupPrivateKey { x25519: Zeroizing::new(reader.array()?), ml_kem: Zeroizing::new(reader.array()?), frodo: Zeroizing::new(reader.array()?) };
+    reader.finish()?;
+    Ok(key)
 }
 
 #[cfg(feature = "messaging")]
@@ -295,6 +326,57 @@ pub fn verify(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
                 let held = held.ok_or(Error::Input)?;
                 let members: Vec<Vec<u8>> = held.active.iter().map(|member| frame(&[&member.device_id, &member.identity])).collect();
                 Ok(Results::default().number(u64::from(held.era)).number(u64::from(held.seq)).bytes(&held.head).bytes(&held.genesis).bytes(&list(&members)).finish())
+            }
+            op::IDENTITY_PUBLIC_KEY => {
+                let a = Arguments::parse(input, 1)?;
+                Ok(Results::default().bytes(&signature::public_key(&identity(a.bytes(0))?)?).finish())
+            }
+            op::SIGN => {
+                // identity seeds, purpose, message, 32 random bytes
+                let a = Arguments::parse(input, 4)?;
+                let key = identity(a.bytes(0))?;
+                let public_key = signature::public_key(&key)?;
+                Ok(Results::default().bytes(&signature::sign(&key, &public_key, a.bytes(1), a.bytes(2), &a.array(3)?)?).finish())
+            }
+            #[cfg(feature = "frodo")]
+            op::SETUP_KEY_CREATE => {
+                // identity seeds, private part, account, device, serial, valid from, valid
+                // until, 32 random bytes
+                let a = Arguments::parse(input, 8)?;
+                let key = identity(a.bytes(0))?;
+                let public_key = signature::public_key(&key)?;
+                let owner = Owner { account_id: a.bytes(2).to_vec(), device_id: a.array(3)?, serial: u32::try_from(a.number(4)?).map_err(|_| Error::Input)?, not_before: a.number(5)?, not_after: a.number(6)? };
+                let published = setup_private_key(a.bytes(1))?.public(owner)?;
+                Ok(Results::default().bytes(&published.encode()?).bytes(&published.sign(&key, &public_key, &a.array(7)?)?).finish())
+            }
+            #[cfg(feature = "frodo")]
+            op::ENVELOPE_SEAL => {
+                // identity seeds, recipient identity key, recipient key and its signature,
+                // context, payload, time, 204 random bytes
+                let a = Arguments::parse(input, 8)?;
+                let key = identity(a.bytes(0))?;
+                let public_key = signature::public_key(&key)?;
+                let recipient_key = SetupKey::decode(a.bytes(2))?;
+                let recipient = envelope::Recipient { identity_public_key: a.bytes(1), key: &recipient_key, key_signature: a.bytes(3) };
+                let mut random = crate::encoding::Reader::new(a.bytes(7));
+                let randomness = Randomness { ephemeral: Zeroizing::new(random.array()?), ml_kem: Zeroizing::new(random.array()?), frodo: Zeroizing::new(random.array()?), nonce: random.array()?, signature: Zeroizing::new(random.array()?) };
+                random.finish()?;
+                Ok(Results::default().bytes(&envelope::seal(&key, &public_key, &recipient, a.bytes(4), a.bytes(5), a.number(6)?, &randomness)?).finish())
+            }
+            #[cfg(feature = "frodo")]
+            op::ENVELOPE_SENDER | op::ENVELOPE_OPEN => {
+                // own identity key, own key, its private part, context, envelope, time, and
+                // for opening the identity key of the sender
+                let opening = operation == op::ENVELOPE_OPEN;
+                let a = Arguments::parse(input, if opening { 7 } else { 6 })?;
+                let opened = envelope::open(a.bytes(4), a.bytes(0), &SetupKey::decode(a.bytes(1))?, &setup_private_key(a.bytes(2))?, a.bytes(3), a.number(5)?)?;
+                let out = Results::default().bytes(&opened.sender_identity_key_id).bytes(&opened.transcript);
+                if opening {
+                    let payload = opened.verify(a.bytes(6))?;
+                    Ok(out.bytes(&payload).finish())
+                } else {
+                    Ok(out.finish())
+                }
             }
             _ => Err(Error::Input),
         }

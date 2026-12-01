@@ -187,7 +187,7 @@ pub struct SetupPrivateKey {
     pub frodo: Zeroizing<[u8; FRODO_KEYGEN_RANDOMNESS]>,
 }
 
-#[cfg(feature = "messaging")]
+#[cfg(feature = "frodo")]
 impl SetupPrivateKey {
     pub fn public(&self, owner: Owner) -> Result<SetupKey> {
         let (frodo, _) = crate::frodo::keypair(&self.frodo)?;
