@@ -101,6 +101,7 @@
     "core/Cargo.toml",
     "core/Cargo.lock",
     "docs/MESSAGING-API.md",
+    "docs/EC-PQAI.md",
     "native/include",
     "native/src",
     "native/Cargo.toml",
