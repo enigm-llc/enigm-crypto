@@ -9,7 +9,8 @@ import json
 import sys
 from pathlib import Path
 
-from ecpqai import content, files, history, session
+from ecpqai import content, files, history, session, structures
+from ecpqai.encoding import H
 from ecpqai.padding import pad
 
 
@@ -75,6 +76,39 @@ def session_vector():
     }
 
 
+def structures_vector():
+    owner = dict(account_id=seq(0x30, 20), device_id=seq(0x40, 16), serial=7, not_before=1_800_000_000_000)
+    receive_owner = structures.Owner(**owner, not_after=owner["not_before"] + 14 * structures.DAY)
+    setup_owner = structures.Owner(**owner, not_after=owner["not_before"] + 90 * structures.DAY)
+    x25519, mlkem, frodo = seq(0x01, 32), seq(0x02, 1568), seq(0x03, 21520)
+    receive = structures.receive_key(receive_owner, x25519, mlkem)
+    setup = structures.setup_key(setup_owner, x25519, mlkem, frodo)
+    header = structures.setup_header(structures.setup_key_id(setup), structures.receive_key_id(receive),
+                                     seq(0x04, 32), seq(0x05, 1568), seq(0x06, 21696),
+                                     1_800_000_100_000, 1, seq(0x07, 12))
+    claims = structures.setup_claims(seq(0x31, 24), seq(0x41, 16), 1, 4, seq(0x08, 32), 2, 9, seq(0x09, 32))
+    ed25519, mldsa = seq(0x0A, 32), seq(0x0B, 2592)
+    th = session.setup_transcript(header, owner["account_id"], owner["device_id"],
+                                  structures.identity_key_id(ed25519, mldsa))
+    return {
+        "account_id": owner["account_id"], "device_id": owner["device_id"], "serial": owner["serial"],
+        "not_before": owner["not_before"],
+        "x25519": x25519, "mlkem_rule": "1568 bytes counting up from 02",
+        "frodo_rule": "21520 bytes counting up from 03",
+        "receive_key_hash": H(receive), "receive_key_id": structures.receive_key_id(receive),
+        "setup_key_hash": H(setup), "setup_key_id": structures.setup_key_id(setup),
+        "ephemeral": seq(0x04, 32), "mlkem_ct_rule": "1568 bytes counting up from 05",
+        "frodo_ct_rule": "21696 bytes counting up from 06", "created": 1_800_000_100_000, "flags": 1,
+        "nonce": seq(0x07, 12), "setup_header_hash": H(header),
+        "sender_account_id": seq(0x31, 24), "sender_device_id": seq(0x41, 16),
+        "sender_head": seq(0x08, 32), "recipient_head": seq(0x09, 32), "claims": claims,
+        "identity_ed25519": ed25519, "identity_mldsa_rule": "2592 bytes counting up from 0b",
+        "identity_key_id": structures.identity_key_id(ed25519, mldsa),
+        "th": th,
+        "signed_message": structures.signature_transcript(b"setup", structures.setup_signed_message(th, claims)),
+    }
+
+
 def history_vector():
     binding = dict(account_id=seq(0x30, 16), conversation_id=seq(0x10, 16), message_id=seq(0x20, 16),
                    sender_account_id=seq(0x31, 16), sender_device_id=seq(0x40, 16), content_hash=seq(0x00, 64))
@@ -106,6 +140,7 @@ def build() -> str:
         "padding": padding_vectors(),
         "content": content_vector(),
         "session": session_vector(),
+        "structures": structures_vector(),
         "history": history_vector(),
         "file": file_vector(),
     }

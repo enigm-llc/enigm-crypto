@@ -4,7 +4,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from ecpqai import content, files, history, session
+from ecpqai import content, files, history, session, structures
 from ecpqai.encoding import frame, label, u32
 from ecpqai.padding import pad, padme, unpad
 from ecpqai.primitives import kdf
@@ -128,6 +128,35 @@ class Session(unittest.TestCase):
             seen.add(session.message_key(ck))
             ck = session.next_chain_key(ck)
         self.assertEqual(len(seen), 5)
+
+
+class Structures(unittest.TestCase):
+    def owner(self, days):
+        return structures.Owner(fill(1, 16), fill(2, 16), 1, 1000, 1000 + days * structures.DAY)
+
+    def test_sizes(self):
+        receive = structures.receive_key(self.owner(14), bytes(32), bytes(1568))
+        setup = structures.setup_key(self.owner(90), bytes(32), bytes(1568), bytes(21520))
+        self.assertEqual(len(receive), 2 + 4 + 16 + 16 + 4 + 8 + 8 + 32 + 1568)
+        self.assertEqual(len(setup), len(receive) + 21520)
+        header = structures.setup_header(bytes(32), bytes(32), bytes(32), bytes(1568), bytes(21696), 0, 0, bytes(12))
+        self.assertEqual(len(header), 23384)
+
+    def test_lifetimes_are_bounded(self):
+        with self.assertRaises(ValueError):
+            structures.receive_key(self.owner(15), bytes(32), bytes(1568))
+        with self.assertRaises(ValueError):
+            structures.setup_key(self.owner(91), bytes(32), bytes(1568), bytes(21520))
+        with self.assertRaises(ValueError):
+            structures.receive_key(self.owner(0), bytes(32), bytes(1568))
+
+    def test_identifiers_separate_the_two_kinds(self):
+        encoded = structures.receive_key(self.owner(14), bytes(32), bytes(1568))
+        self.assertNotEqual(structures.receive_key_id(encoded), structures.setup_key_id(encoded))
+
+    def test_purpose_separates_signatures(self):
+        self.assertNotEqual(structures.signature_transcript(b"setup", b"m"),
+                            structures.signature_transcript(b"setup key", b"m"))
 
 
 class History(unittest.TestCase):

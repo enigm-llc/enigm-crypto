@@ -2,6 +2,8 @@
 
 use sha2::{Digest, Sha512};
 
+use crate::{Error, Result};
+
 pub fn u32be(value: u32) -> [u8; 4] {
     value.to_be_bytes()
 }
@@ -43,4 +45,68 @@ pub fn hash16(data: &[u8]) -> [u8; 16] {
     let mut out = [0u8; 16];
     out.copy_from_slice(&hash(data)[..16]);
     out
+}
+
+/// Strict reader for the structures of the specification.
+pub struct Reader<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    pub fn bytes(&mut self, length: usize) -> Result<&'a [u8]> {
+        if self.data.len() < length {
+            return Err(Error::Input);
+        }
+        let (head, rest) = self.data.split_at(length);
+        self.data = rest;
+        Ok(head)
+    }
+
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let mut out = [0u8; N];
+        out.copy_from_slice(self.bytes(N)?);
+        Ok(out)
+    }
+
+    pub fn u8(&mut self) -> Result<u8> {
+        Ok(self.array::<1>()?[0])
+    }
+
+    pub fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.array()?))
+    }
+
+    pub fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_be_bytes(self.array()?))
+    }
+
+    pub fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_be_bytes(self.array()?))
+    }
+
+    /// A `u32` length within the bounds, followed by that many bytes.
+    pub fn vec(&mut self, min: usize, max: usize) -> Result<&'a [u8]> {
+        let length = self.u32()? as usize;
+        if length < min || length > max {
+            return Err(Error::Input);
+        }
+        self.bytes(length)
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Trailing bytes are an error.
+    pub fn finish(self) -> Result<()> {
+        if self.data.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Input)
+        }
+    }
 }

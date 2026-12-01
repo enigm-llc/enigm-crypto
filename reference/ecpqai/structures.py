@@ -1,0 +1,87 @@
+"""Encodings of published keys and of the setup: sections 3.1, 5 and 7.2.
+
+Only the bytes and the identifiers. Public keys, ciphertexts and signatures
+are inputs.
+"""
+
+from dataclasses import dataclass
+
+from .encoding import H, H32, frame, label, u8, u16, u32, u64, vec
+
+SUITE = 0x0001
+DAY = 24 * 60 * 60 * 1000
+
+
+def signature_transcript(purpose: bytes, message: bytes) -> bytes:
+    """What Ed25519 and ML-DSA-87 both sign."""
+    return frame(label("signature"), u16(SUITE), purpose, H(message))
+
+
+def identity_key_id(ed25519: bytes, mldsa: bytes) -> bytes:
+    _lengths((ed25519, 32), (mldsa, 2592))
+    return H32(frame(label("identity"), u16(SUITE), ed25519, mldsa))
+
+
+@dataclass(frozen=True)
+class Owner:
+    account_id: bytes
+    device_id: bytes
+    serial: int
+    not_before: int
+    not_after: int
+
+    def encode(self, lifetime: int) -> bytes:
+        _lengths((self.device_id, 16))
+        if not 16 <= len(self.account_id) <= 64:
+            raise ValueError("account identifier out of bounds")
+        if not 0 < self.not_after - self.not_before <= lifetime:
+            raise ValueError("validity out of bounds")
+        return (u16(SUITE) + vec(self.account_id) + self.device_id + u32(self.serial)
+                + u64(self.not_before) + u64(self.not_after))
+
+
+def receive_key(owner: Owner, x25519: bytes, mlkem: bytes) -> bytes:
+    _lengths((x25519, 32), (mlkem, 1568))
+    return owner.encode(14 * DAY) + x25519 + mlkem
+
+
+def receive_key_id(encoded: bytes) -> bytes:
+    return H32(frame(label("receive key"), encoded))
+
+
+def setup_key(owner: Owner, x25519: bytes, mlkem: bytes, frodo: bytes) -> bytes:
+    _lengths((x25519, 32), (mlkem, 1568), (frodo, 21520))
+    return owner.encode(90 * DAY) + x25519 + mlkem + frodo
+
+
+def setup_key_id(encoded: bytes) -> bytes:
+    return H32(frame(label("setup key"), encoded))
+
+
+def setup_header(setup_key_id_: bytes, receive_key_id_: bytes, ephemeral: bytes, mlkem_ct: bytes,
+                 frodo_ct: bytes, created: int, flags: int, nonce: bytes) -> bytes:
+    _lengths((setup_key_id_, 32), (receive_key_id_, 32), (ephemeral, 32),
+             (mlkem_ct, 1568), (frodo_ct, 21696), (nonce, 12))
+    if flags not in (0, 1):
+        raise ValueError("unknown flags")
+    return (u8(1) + u16(SUITE) + setup_key_id_ + receive_key_id_ + ephemeral + mlkem_ct
+            + frodo_ct + u64(created) + u8(flags) + nonce)
+
+
+def setup_claims(sender_account_id: bytes, sender_device_id: bytes, sender_era: int, sender_seq: int,
+                 sender_head: bytes, recipient_era: int, recipient_seq: int, recipient_head: bytes) -> bytes:
+    _lengths((sender_device_id, 16), (sender_head, 32), (recipient_head, 32))
+    if not 16 <= len(sender_account_id) <= 64:
+        raise ValueError("account identifier out of bounds")
+    return (vec(sender_account_id) + sender_device_id + u32(sender_era) + u32(sender_seq) + sender_head
+            + u32(recipient_era) + u32(recipient_seq) + recipient_head)
+
+
+def setup_signed_message(th: bytes, claims: bytes) -> bytes:
+    return frame(th, claims)
+
+
+def _lengths(*pairs: tuple[bytes, int]) -> None:
+    for value, length in pairs:
+        if len(value) != length:
+            raise ValueError(f"expected {length} bytes, got {len(value)}")

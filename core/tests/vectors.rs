@@ -183,3 +183,70 @@ fn file_matches() {
         Err(Error::Rejected)
     );
 }
+
+fn counting(start: u8, length: usize) -> Vec<u8> {
+    (0..length).map(|i| start.wrapping_add(i as u8)).collect()
+}
+
+#[test]
+fn structures_match() {
+    use ecpqai_core::encoding::hash;
+    use ecpqai_core::keys::{Owner, ReceiveKey, SetupKey};
+    use ecpqai_core::setup::{Claims, Header};
+    use ecpqai_core::signature;
+
+    let all = vectors();
+    let v = &all["structures"];
+    let day = 24 * 60 * 60 * 1000;
+    let not_before = v["not_before"].as_u64().unwrap();
+    let owner = |days: u64| Owner {
+        account_id: hex(&v["account_id"]),
+        device_id: arr(&v["device_id"]),
+        serial: v["serial"].as_u64().unwrap() as u32,
+        not_before,
+        not_after: not_before + days * day,
+    };
+    let receive_key = ReceiveKey { owner: owner(14), x25519: arr(&v["x25519"]), ml_kem: counting(2, 1568) };
+    let setup_key = SetupKey { owner: owner(90), x25519: arr(&v["x25519"]), ml_kem: counting(2, 1568), frodo: counting(3, 21520) };
+    assert_eq!(hash(&receive_key.encode().unwrap()).to_vec(), hex(&v["receive_key_hash"]));
+    assert_eq!(receive_key.id().unwrap().to_vec(), hex(&v["receive_key_id"]));
+    assert_eq!(hash(&setup_key.encode().unwrap()).to_vec(), hex(&v["setup_key_hash"]));
+    assert_eq!(setup_key.id().unwrap().to_vec(), hex(&v["setup_key_id"]));
+
+    let header = Header {
+        setup_key_id: setup_key.id().unwrap(),
+        receive_key_id: receive_key.id().unwrap(),
+        ephemeral: arr(&v["ephemeral"]),
+        ml_kem_ct: counting(5, 1568),
+        frodo_ct: counting(6, 21696),
+        created: v["created"].as_u64().unwrap(),
+        flags: v["flags"].as_u64().unwrap() as u8,
+        nonce: arr(&v["nonce"]),
+    };
+    let encoded_header = header.encode().unwrap();
+    assert_eq!(hash(&encoded_header).to_vec(), hex(&v["setup_header_hash"]));
+    assert_eq!(Header::decode(&encoded_header).unwrap(), header);
+
+    let claims = Claims {
+        sender_account_id: hex(&v["sender_account_id"]),
+        sender_device_id: arr(&v["sender_device_id"]),
+        sender_era: 1,
+        sender_seq: 4,
+        sender_head: arr(&v["sender_head"]),
+        recipient_era: 2,
+        recipient_seq: 9,
+        recipient_head: arr(&v["recipient_head"]),
+    };
+    let encoded_claims = claims.encode().unwrap();
+    assert_eq!(encoded_claims, hex(&v["claims"]));
+    assert_eq!(Claims::decode(&encoded_claims).unwrap(), claims);
+
+    let mut identity = hex(&v["identity_ed25519"]);
+    identity.extend_from_slice(&counting(0x0b, 2592));
+    let identity_key_id = signature::identity_key_id(&identity).unwrap();
+    assert_eq!(identity_key_id.to_vec(), hex(&v["identity_key_id"]));
+    let th = session::setup_transcript(&encoded_header, &hex(&v["account_id"]), &hex(&v["device_id"]), &identity_key_id);
+    assert_eq!(th.to_vec(), hex(&v["th"]));
+    let signed = ecpqai_core::encoding::frame(&[&th, &encoded_claims]);
+    assert_eq!(signature::transcript(b"setup", &signed), hex(&v["signed_message"]));
+}
