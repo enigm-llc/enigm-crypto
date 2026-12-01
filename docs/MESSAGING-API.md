@@ -105,7 +105,7 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 110 maintenance | time, queue empty | receive key, signature, setup key, signature, rotate history, policy expired, generation |
 | 111 accept policy | signed policy, root keys, time | generation |
 | 112 accept checkpoint | note, consistency proof (hashes), time | generation |
-| 113 accept list | account, entries, proof or empty | new era, added devices, removed devices, generation, era rejected |
+| 113 accept list | account, entries, proof or empty | new era, added devices, removed devices, generation |
 | 114 accept keys | device, setup key, signature, receive key, signature, time | generation |
 | 115 recipients | accounts (list) | devices (list) |
 | 116 prepare session | device, time | transcript, generation |

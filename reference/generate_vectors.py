@@ -149,13 +149,11 @@ def device_list_vector():
                                           structures.suites([1, 2]))
     remove = structures.device_list_entry(account, 0, 2, seq(0x0D, 64), bytes(64), 2, second, first,
                                           1_800_000_000_002, b"")
-    reject = structures.device_list_entry(account, 0, 3, seq(0x0E, 64), bytes(64), 4, first, first,
-                                          1_800_000_000_003, seq(0x0F, 64))
     return {
         "account_id": account, "first_device": first, "second_device": second,
         "identity_rule": "32 bytes counting up from 0a, then 2592 from 0b",
         "signature_rule": "4691 bytes counting up from 0c",
-        "add_hash": H(add), "add_entry_hash": head, "update": update, "remove": remove, "reject": reject,
+        "add_hash": H(add), "add_entry_hash": head, "update": update, "remove": remove,
         "verification_code": structures.verification_code(head, seq(0x10, 64)),
         "verification_other": seq(0x10, 64),
     }

@@ -316,7 +316,6 @@ test('a second device is linked with a code and six digits', {skip}, async () =>
     assert.equal(received.notice.kind, 'history-key');
     const change = await device.acceptList(phone.accountId, [finished.entry]);
     assert.deepEqual(change.added, [pending.deviceId]);
-    assert.equal(change.eraRejected, false);
     assert.equal((await phone.client.verifyDeviceList([...phone.entries, finished.entry])).devices.length, 2);
     // The code is used up.
     await assert.rejects(device.linkAccept(phone.peer, offer.packet, phone.entries, phone.setupKey, NOW), {status: 'state'});

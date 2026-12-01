@@ -334,9 +334,6 @@ fn device_list_entries_match() {
     assert_eq!(Entry::decode(&hex(&v["update"])).unwrap(), update);
     let remove = entry(2, counting(0x0d, 64).try_into().unwrap(), second, 1_800_000_000_002, Action::Remove);
     assert_eq!(remove.encode().unwrap(), hex(&v["remove"]));
-    let reject = entry(3, counting(0x0e, 64).try_into().unwrap(), first, 1_800_000_000_003, Action::Reject { genesis: counting(0x0f, 64).try_into().unwrap() });
-    assert_eq!(reject.encode().unwrap(), hex(&v["reject"]));
-    assert_eq!(Entry::decode(&hex(&v["reject"])).unwrap(), reject);
 
     assert_eq!(verification_code(&head, &arr(&v["verification_other"])), v["verification_code"].as_str().unwrap());
 }

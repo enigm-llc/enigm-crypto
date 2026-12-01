@@ -645,39 +645,38 @@ fn a_device_is_linked_and_follows_a_history_rotation() {
 }
 
 #[test]
-fn a_fraudulent_new_era_is_undone_by_a_device_of_the_old_one() {
-    let directory = Directory::new("reject-era");
+fn starting_from_zero_expels_every_device_and_cannot_be_undone() {
+    let directory = Directory::new("zero");
     let (mut alice, mut bob, mut log) = connected(&directory);
     let accounts = [bob.account_id.clone()];
     let sent = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"before"), NOW).unwrap();
     deliver(&mut bob, &alice, &sent, NOW).unwrap();
+    alice.client.set_verified(&bob.account_id, true).unwrap();
 
-    // Someone who got into Bob's account at the service starts it from zero.
+    // Bob starts from zero on a new phone.
     let old_list = bob.list();
-    let store = Store::open(&directory.0.join("thief.db"), &STORAGE_KEY, 0, random(7000)).unwrap();
-    let (thief, thief_entry, _) = Client::create(store, &bob.account_id, random(7001), NOW, 1, old_list.head).unwrap();
-    let thief_entries = vec![(thief_entry.encoded, thief_entry.signature)];
-    log.record(&thief.device_list(&bob.account_id).unwrap().unwrap());
+    let store = Store::open(&directory.0.join("new-phone.db"), &STORAGE_KEY, 0, random(7000)).unwrap();
+    let (fresh, entry, _) = Client::create(store, &bob.account_id, random(7001), NOW, 1, old_list.head).unwrap();
+    log.record(&fresh.device_list(&bob.account_id).unwrap().unwrap());
     alice.sync(&log, NOW);
 
-    // Alice sees a change of keys and stops sending to Bob's old device.
-    let change = alice.client.accept_list(&bob.account_id, &thief_entries, Some(&log.proof(&bob.account_id))).unwrap();
+    // Alice sees a change of keys: Bob's old phone is gone, the new one is his only device,
+    // and he is no longer verified.
+    let change = alice.client.accept_list(&bob.account_id, &[(entry.encoded, entry.signature)], Some(&log.proof(&bob.account_id))).unwrap();
     assert!(change.new_era);
     assert_eq!(change.removed, vec![bob.peer().device_id]);
-    assert_eq!(alice.client.recipients(&accounts).unwrap(), vec![thief.peer()]);
+    assert_eq!(alice.client.recipients(&accounts).unwrap(), vec![fresh.peer()]);
+    assert!(!alice.client.is_verified(&bob.account_id).unwrap());
+    assert!(!alice.client.device().has_session(&bob.peer()).unwrap());
 
-    // Bob's device comes back and rejects the era it did not start.
-    let thief_genesis = thief.device_list(&bob.account_id).unwrap().unwrap().genesis;
-    let reject = bob.client.reject_era(thief_genesis, NOW).unwrap();
-    bob.entries.push((reject.encoded, reject.signature));
-    log.record(&bob.list());
-    alice.sync(&log, NOW);
-    let change = alice.client.accept_list(&bob.account_id, &bob.entries[1..], Some(&log.proof(&bob.account_id))).unwrap();
-    assert!(change.era_rejected);
-    assert_eq!(change.removed, vec![thief.peer().device_id]);
-    assert_eq!(alice.client.recipients(&accounts).unwrap(), vec![bob.peer()]);
-    // The rejected era cannot be presented again.
-    assert!(alice.client.accept_list(&bob.account_id, &thief_entries, None).is_err());
+    // The old phone can do nothing about it: what it signs belongs to an era that is over.
+    let late = bob.client.remove_device(fresh.peer().device_id, NOW);
+    assert!(late.is_err());
+    let added = bob.client.add_device([0x55; 16], &signature::public_key(&signature::PrivateKey { ed25519: Zeroizing::new([0x51; 32]), ml_dsa: Zeroizing::new([0x52; 32]) }).unwrap(), NOW).unwrap();
+    assert_eq!(alice.client.accept_list(&bob.account_id, &[(added.encoded, added.signature)], None).err(), Some(Error::Rejected));
+    assert_eq!(alice.client.recipients(&accounts).unwrap(), vec![fresh.peer()]);
+    // The new phone starts with nothing verified.
+    assert!(!fresh.is_verified(&alice.account_id).unwrap_or(false));
 }
 
 #[test]

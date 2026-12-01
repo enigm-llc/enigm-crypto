@@ -164,29 +164,25 @@ fn a_first_entry_must_be_signed_by_the_device_it_adds() {
 }
 
 #[test]
-fn a_new_era_follows_the_old_one_unless_it_is_rejected() {
-    let (old_phone, new_phone, thief) = (phone(1), phone(2), phone(3));
-    let mut old = started(&old_phone);
+fn a_new_era_follows_the_old_one() {
+    let (old_phone, new_phone) = (phone(1), phone(2));
+    let old = started(&old_phone);
 
     let (entry, signed) = genesis(&new_phone, 1, old.head);
     let new = DeviceList::start(&entry, &signed, Some(&old)).unwrap();
     assert_eq!((new.era, new.active.len()), (1, 1));
+    // Nothing of the old era is in the new one.
+    assert!(new.member(&old_phone.id).is_none());
     assert_ne!(verification_code(&old.genesis, &[5; 64]), verification_code(&new.genesis, &[5; 64]));
-    // It must name the head of the old era as the caller holds it.
+    // It must name the head of the old era as the caller holds it, and be the next era.
     let (entry, signed) = genesis(&new_phone, 1, [4; 64]);
     assert_eq!(DeviceList::start(&entry, &signed, Some(&old)).err(), Some(Error::Rejected));
     let (entry, signed) = genesis(&new_phone, 2, old.head);
     assert_eq!(DeviceList::start(&entry, &signed, Some(&old)).err(), Some(Error::Rejected));
-
-    // Someone else starts an era; the old device comes back and rejects it.
-    let (stolen, stolen_signed) = genesis(&thief, 1, old.head);
-    let stolen_genesis = entry_hash(&stolen, &stolen_signed);
-    assert!(DeviceList::start(&stolen, &stolen_signed, Some(&old)).is_ok());
-    let (reject, reject_signed) = next(&old, old_phone.id, &old_phone, Action::Reject { genesis: stolen_genesis });
-    let head_before = old.head;
-    old.apply(&reject, &reject_signed).unwrap();
-    assert_ne!(old.head, head_before);
-    assert_eq!(DeviceList::start(&stolen, &stolen_signed, Some(&old)).err(), Some(Error::Rejected));
+    // A device of the old era has no say in the new one.
+    let mut new = new;
+    let (entry, signed) = next(&new, old_phone.id, &old_phone, Action::Remove);
+    assert_eq!(new.apply(&entry, &signed), Err(Error::Rejected));
 }
 
 #[test]

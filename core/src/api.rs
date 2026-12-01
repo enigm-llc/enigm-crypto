@@ -477,7 +477,7 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             let a = Arguments::parse(input, 3)?;
             let proof = if a.bytes(2).is_empty() { None } else { Some(account_proof(a.bytes(2))?) };
             let change = client.accept_list(a.bytes(0), &entries(a.list(1)?)?, proof.as_ref())?;
-            out.flag(change.new_era).bytes(&change.added.concat()).bytes(&change.removed.concat()).number(client.device().generation()).flag(change.era_rejected)
+            out.flag(change.new_era).bytes(&change.added.concat()).bytes(&change.removed.concat()).number(client.device().generation())
         }
         op::ACCEPT_KEYS => {
             // account, device, setup key and signature, receive key and signature, time

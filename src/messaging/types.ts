@@ -70,8 +70,6 @@ export interface Maintenance {
 export interface ListChange {
   /** The account started from zero: show it to the user as a change of keys. */
   readonly newEra: boolean;
-  /** A device of the previous era rejected the era held: the previous one is current again. */
-  readonly eraRejected: boolean;
   readonly added: Bytes[];
   readonly removed: Bytes[];
   readonly generation: number;

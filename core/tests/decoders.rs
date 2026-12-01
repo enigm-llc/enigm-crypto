@@ -160,7 +160,6 @@ fn device_list_entries_and_records() {
         ("add entry", Action::Add { identity: vec![7; signature::PUBLIC_KEY], suites: vec![1, 2] }),
         ("update entry", Action::Update { suites: vec![1] }),
         ("remove entry", Action::Remove),
-        ("reject entry", Action::Reject { genesis: [8; 64] }),
     ] {
         hammer(name, &entry(action).encode().unwrap(), &|data| Entry::decode(data).ok().map(|entry| entry.encode().unwrap()));
     }

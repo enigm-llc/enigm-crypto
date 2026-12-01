@@ -271,7 +271,6 @@ export class MessagingClient extends Verifier {
       added: chunks(at(parts, 1), 16),
       removed: chunks(at(parts, 2), 16),
       generation: toNumber(at(parts, 3)),
-      eraRejected: toFlag(at(parts, 4)),
     };
   }
 

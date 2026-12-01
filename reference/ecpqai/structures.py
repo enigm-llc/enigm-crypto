@@ -97,10 +97,9 @@ def suites(values: list[int]) -> bytes:
 def device_list_entry(account_id: bytes, era: int, seq: int, previous: bytes, previous_era_head: bytes,
                       action: int, device_id: bytes, signer: bytes, time: int, body: bytes) -> bytes:
     """`body` is what follows the common fields: identity and suites for an
-    add (1), nothing for a remove (2), suites for an update (3), the rejected
-    first entry for a reject (4)."""
+    add (1), nothing for a remove (2), suites for an update (3)."""
     _lengths((previous, 64), (previous_era_head, 64), (device_id, 16), (signer, 16))
-    if not 16 <= len(account_id) <= 64 or action not in (1, 2, 3, 4):
+    if not 16 <= len(account_id) <= 64 or action not in (1, 2, 3):
         raise ValueError("bad entry")
     return (u8(1) + vec(account_id) + u32(era) + u32(seq) + previous + previous_era_head
             + u8(action) + device_id + signer + u64(time) + body)

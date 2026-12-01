@@ -16,8 +16,6 @@ pub enum Action {
     Add { identity: Vec<u8>, suites: Vec<u16> },
     Remove,
     Update { suites: Vec<u16> },
-    /// A device of this era denies having started the next one.
-    Reject { genesis: [u8; 64] },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +75,6 @@ impl Entry {
             Action::Add { .. } => 1,
             Action::Remove => 2,
             Action::Update { .. } => 3,
-            Action::Reject { .. } => 4,
         });
         out.extend_from_slice(&self.device_id);
         out.extend_from_slice(&self.signer);
@@ -92,7 +89,6 @@ impl Entry {
             }
             Action::Update { suites } => write_suites(&mut out, suites)?,
             Action::Remove => {}
-            Action::Reject { genesis } => out.extend_from_slice(genesis),
         }
         Ok(out)
     }
@@ -115,7 +111,6 @@ impl Entry {
             1 => Action::Add { identity: reader.bytes(signature::PUBLIC_KEY)?.to_vec(), suites: read_suites(&mut reader)? },
             2 => Action::Remove,
             3 => Action::Update { suites: read_suites(&mut reader)? },
-            4 => Action::Reject { genesis: reader.array()? },
             _ => return Err(Error::Input),
         };
         reader.finish()?;
@@ -154,8 +149,6 @@ pub struct DeviceList {
     pub active: Vec<Member>,
     /// Devices that were removed and cannot come back.
     pub removed: Vec<[u8; DEVICE_ID]>,
-    /// First entries of a next era that a device of this era has rejected.
-    pub rejected: Vec<[u8; 64]>,
     /// Entry hash at every sequence number, to answer what the list was at an earlier point.
     pub heads: Vec<[u8; 64]>,
     /// The time its first entry states: since when the account has these keys.
@@ -194,9 +187,6 @@ impl DeviceList {
             return Err(Error::Rejected);
         }
         let genesis = entry_hash(encoded, signed);
-        if previous.is_some_and(|list| list.rejected.contains(&genesis)) {
-            return Err(Error::Rejected);
-        }
         Ok(Self {
             account_id: entry.account_id,
             era: entry.era,
@@ -205,7 +195,6 @@ impl DeviceList {
             genesis,
             active: vec![Member { device_id: entry.device_id, identity: identity.clone(), suites: suites.clone(), added_seq: 0 }],
             removed: Vec::new(),
-            rejected: Vec::new(),
             heads: vec![genesis],
             started: entry.time,
         })
@@ -245,12 +234,6 @@ impl DeviceList {
                 let position = self.active.iter().position(|member| member.device_id == entry.device_id).ok_or(Error::Rejected)?;
                 self.active.remove(position);
                 self.removed.push(entry.device_id);
-            }
-            Action::Reject { genesis } => {
-                if entry.signer != entry.device_id || self.rejected.contains(genesis) {
-                    return Err(Error::Rejected);
-                }
-                self.rejected.push(*genesis);
             }
         }
         self.seq = entry.seq;
@@ -325,7 +308,7 @@ impl DeviceList {
             }
             out.extend_from_slice(&member.added_seq.to_be_bytes());
         }
-        let lists: [Vec<&[u8]>; 3] = [self.removed.iter().map(|id| &id[..]).collect(), self.rejected.iter().map(|hash| &hash[..]).collect(), self.heads.iter().map(|hash| &hash[..]).collect()];
+        let lists: [Vec<&[u8]>; 2] = [self.removed.iter().map(|id| &id[..]).collect(), self.heads.iter().map(|hash| &hash[..]).collect()];
         for list in lists {
             out.extend_from_slice(&(list.len() as u32).to_be_bytes());
             for item in list {
@@ -357,10 +340,6 @@ impl DeviceList {
         for _ in 0..reader.u32()? {
             removed.push(reader.array()?);
         }
-        let mut rejected = Vec::new();
-        for _ in 0..reader.u32()? {
-            rejected.push(reader.array()?);
-        }
         let mut heads: Vec<[u8; 64]> = Vec::new();
         for _ in 0..reader.u32()? {
             heads.push(reader.array()?);
@@ -370,6 +349,6 @@ impl DeviceList {
         if heads.len() != seq as usize + 1 || heads[0] != genesis || active.len() > DEVICES_PER_ACCOUNT {
             return Err(Error::Input);
         }
-        Ok(Self { account_id, era, seq, head, genesis, active, removed, rejected, heads, started })
+        Ok(Self { account_id, era, seq, head, genesis, active, removed, heads, started })
     }
 }

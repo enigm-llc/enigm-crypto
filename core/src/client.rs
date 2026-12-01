@@ -39,7 +39,6 @@ const LINKED: u8 = 44;
 const ASKED: u8 = 45;
 const HISTORY_ROTATED: u8 = 46;
 const PENDING_LINK: u8 = 47;
-const PREVIOUS_ERA: u8 = 48;
 const VERIFIED: u8 = 49;
 
 /// First byte of the code two users scan to verify each other. Other codes of the
@@ -116,9 +115,6 @@ pub struct Inbound {
 pub struct ListChange {
     /// The account started from zero: its keys changed.
     pub new_era: bool,
-    /// A device of the previous era rejected the era this client held: the previous era is
-    /// current again and the rejected one was fraudulent.
-    pub era_rejected: bool,
     pub added: Vec<[u8; DEVICE_ID]>,
     pub removed: Vec<[u8; DEVICE_ID]>,
 }
@@ -427,40 +423,8 @@ impl Client {
                 }
                 Some(listed) if entry.seq == 0 && Some(entry.era) == listed.list.era.checked_add(1) => {
                     let list = DeviceList::start(encoded, signed, Some(&listed.list))?;
-                    // The era that ends is kept: one of its devices may still reject the
-                    // new one (section 11.4).
-                    let mut batch = Batch::new();
-                    batch.put(PREVIOUS_ERA, account_id, &listed.encode());
-                    self.device.write(batch)?;
                     held = Some(Listed { list, proved: None });
                     change.new_era = true;
-                }
-                Some(listed) if Some(entry.era) == listed.list.era.checked_sub(1) => {
-                    // An entry that continues the previous era.
-                    let record = self.device.record(PREVIOUS_ERA, account_id)?.ok_or(Error::Rejected)?;
-                    let mut previous = Listed::decode(&record)?;
-                    if entry.seq <= previous.list.seq {
-                        if previous.list.heads[entry.seq as usize] != entry_hash(encoded, signed) {
-                            self.alert(b"device list fork")?;
-                            return Err(Error::Rejected);
-                        }
-                        continue;
-                    }
-                    previous.list.apply(encoded, signed)?;
-                    if previous.list.rejected.contains(&listed.list.genesis) {
-                        // The era held was not started by the account. Its devices are
-                        // dropped below, as devices that are no longer in the list.
-                        previous.proved = None;
-                        *listed = previous;
-                        change.era_rejected = true;
-                        let mut batch = Batch::new();
-                        batch.delete(PREVIOUS_ERA, account_id);
-                        self.device.write(batch)?;
-                    } else {
-                        let mut batch = Batch::new();
-                        batch.put(PREVIOUS_ERA, account_id, &previous.encode());
-                        self.device.write(batch)?;
-                    }
                 }
                 Some(listed) => listed.list.apply(encoded, signed)?,
             }
@@ -528,12 +492,6 @@ impl Client {
         let published = self.append_own(device_id, EntryAction::Remove, now)?;
         self.device.drop_peer(&Peer { account_id: self.device.account_id().to_vec(), device_id })?;
         Ok(published)
-    }
-
-    /// Rejects an era of this account that this device did not start (section 11.4).
-    /// `genesis` is the hash of the first entry of that era.
-    pub fn reject_era(&mut self, genesis: [u8; 64], now: u64) -> Result<Published> {
-        self.append_own(*self.device.device_id(), EntryAction::Reject { genesis }, now)
     }
 
     /// Devices to send to for these accounts: active, confirmed by the log, and not this one.

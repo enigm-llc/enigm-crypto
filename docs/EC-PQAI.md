@@ -315,7 +315,7 @@ struct {
     opaque previous[64];           # entry hash of seq - 1, zero for seq 0
     opaque previous_era_head[64];  # last entry hash of the previous era,
                                    # zero unless seq is 0 and era is not 0
-    u8     action;                 # 1 add, 2 remove, 3 update, 4 reject
+    u8     action;                 # 1 add, 2 remove, 3 update
     opaque device_id[16];          # the device the entry is about
     opaque signer[16];             # the device that signs the entry
     u64    time;
@@ -327,8 +327,6 @@ struct {
             u16    suites<1..8>;
         case remove:
             ;
-        case reject:
-            opaque rejected_genesis[64];
     };
 } DeviceListEntry;
 
@@ -354,13 +352,12 @@ valid if all of the following hold.
 - `update`: the signer is the device itself.
 - `remove`: the device is active. Any active device may remove any device,
   including itself.
-- `reject`: see section 11.4.
 - The signature of the entry verifies.
 
 A device that has been removed cannot be added again; a reinstalled device
 joins with a new `device_id` and a new identity key. An identity key that
 is in the list cannot be added under another `device_id`. Only a device
-itself signs its `update` and `reject` entries.
+itself signs its `update` entry.
 
 ### 6.3 Using a device list
 
@@ -1113,15 +1110,14 @@ that has no keys and cannot be linked from another.
 2. A new era begins: the device generates a new identity and appends entry 0
    of era + 1, with `previous_era_head` set to the last entry of the old
    era. History starts again at epoch 1 with a new key.
-3. The devices of the old era are no longer part of the account. Each
-   erases its keys when it learns of the new era, unless it rejects it as
-   described below.
+3. The devices of the old era are no longer part of the account, and
+   nothing they sign is accepted any more. Each erases its keys when it
+   learns of the new era.
 
 Starting from zero takes effect at once, whichever device asks for it: a
 user who has lost every device must not be kept waiting. What protects the
 account is what protects signing in to it, and what follows: every device of
-the old era is told, contacts see the change, and a device that did not ask
-for it can reject it.
+the old era stops being part of it, and every contact sees the change.
 
 The new era starts with nothing verified: the marks of section 6.5 are not
 carried over, on the device or wherever else the user keeps them, and the
@@ -1129,11 +1125,9 @@ user verifies contacts again.
 
 Contacts see a new era as a change of keys and lose the verified state of
 section 6.5. A new era is not signed by the old one, so contacts cannot tell
-by cryptography alone that the same person made it. If a device of the old
-era comes back and did not ask for it, that device appends a `reject` entry
-to the old era naming the first entry of the new one. Contacts that see a
-valid `reject` return to the old era and mark the new one as fraudulent; the
-service deactivates it.
+by cryptography alone that the same person made it: that is what the change
+of keys they are shown means, and what verifying again settles. Starting
+from zero is final. There is no way back to the previous era.
 
 ## 12. Key transparency
 
