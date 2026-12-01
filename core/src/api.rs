@@ -756,9 +756,10 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             out.number(client.device().forget(a.bytes(0), &a.array(1)?, &a.peer(2)?)?)
         }
         op::RECEIVE_DELETED => {
-            // account, device, content hash, packet, time
-            let a = Arguments::parse(input, 5)?;
-            out.number(client.receive_deleted(&a.peer(0)?, &a.array(2)?, a.bytes(3), a.number(4)?)?)
+            // account, device, content hash, packet, known account, time
+            let a = Arguments::parse(input, 6)?;
+            let (generation, raised) = client.receive_deleted(&a.peer(0)?, &a.array(2)?, a.bytes(3), a.flag(4)?, a.number(5)?)?;
+            out.number(generation).bytes(&actions(&raised))
         }
         op::LINK_CODE => {
             let a = Arguments::parse(input, 1)?;

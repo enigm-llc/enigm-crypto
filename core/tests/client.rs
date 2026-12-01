@@ -681,6 +681,19 @@ fn starting_from_zero_expels_every_device_and_cannot_be_undone() {
 }
 
 #[test]
+fn a_deleted_first_message_still_opens_the_session() {
+    let directory = Directory::new("deleted-first");
+    let (mut alice, mut bob, _log) = connected(&directory);
+    let accounts = [bob.account_id.clone()];
+    // The message that carries the setup is deleted at the service before Bob fetches it.
+    let first = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"1"), NOW).unwrap();
+    let second = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"2"), NOW).unwrap();
+    bob.client.receive_deleted(&alice.peer(), &first.object.content_hash, &first.packets[0].1, true, NOW).unwrap();
+    deliver(&mut bob, &alice, &second, NOW).unwrap();
+    assert_eq!(read(&mut bob, &alice, &second), b"2");
+}
+
+#[test]
 fn deleted_messages_advance_the_session_and_old_records_are_cleared() {
     let directory = Directory::new("deleted");
     let (mut alice, mut bob, _log) = connected(&directory);
@@ -693,12 +706,12 @@ fn deleted_messages_advance_the_session_and_old_records_are_cleared() {
     // the packet, marked as deleted, and opens it so that the third one finds its place.
     let second = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"2"), NOW).unwrap();
     let third = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"3"), NOW).unwrap();
-    bob.client.receive_deleted(&alice.peer(), &second.object.content_hash, &second.packets[0].1, NOW).unwrap();
+    bob.client.receive_deleted(&alice.peer(), &second.object.content_hash, &second.packets[0].1, true, NOW).unwrap();
     assert_eq!(bob.client.device().read(&second.object.bytes, &CONVERSATION, &message_id(&second.object.bytes), &alice.peer()).err(), Some(Error::State));
     deliver(&mut bob, &alice, &third, NOW).unwrap();
     assert_eq!(read(&mut bob, &alice, &third), b"3");
     // The packet of a deleted message cannot be used twice, nor with another hash.
-    assert_eq!(bob.client.receive_deleted(&alice.peer(), &second.object.content_hash, &second.packets[0].1, NOW).err(), Some(Error::Rejected));
+    assert_eq!(bob.client.receive_deleted(&alice.peer(), &second.object.content_hash, &second.packets[0].1, true, NOW).err(), Some(Error::Rejected));
 
     // A policy that asks for a later protocol version stops this build from writing; what
     // it has received stays readable.

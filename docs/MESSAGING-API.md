@@ -135,7 +135,7 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 124 read history | object, capsule, conversation, message, device | content type, sent at, body |
 | 125 late capsule | conversation, message, device | capsule, generation |
 | 126 forget | conversation, message, device | generation |
-| 127 receive deleted | device, content hash, packet, time | generation |
+| 127 receive deleted | device, content hash, packet, known account, time | generation, actions |
 | 130 link code | time | code, generation |
 | 131 link offer | code, identity key, setup key, signature, time | device, packet, transcript, generation |
 | 132 link accept | device, offer, entries, setup key, signature, time | packet, digits, generation |

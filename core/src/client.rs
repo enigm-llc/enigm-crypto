@@ -866,12 +866,23 @@ impl Client {
 
     /// A packet whose message was deleted before it arrived (section 8.5): the session
     /// advances and nothing is kept.
-    pub fn receive_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], now: u64) -> Result<u64> {
+    ///
+    /// The deleted message may be the first of its session: the setup it carries is accepted
+    /// here as it would be with the message, or later packets could never be opened.
+    pub fn receive_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], known_account: bool, now: u64) -> Result<(u64, Vec<Action>)> {
+        let mut actions = Vec::new();
+        let parsed = Packet::decode(packet)?;
+        if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(from, &parsed.sid).unwrap_or(false)) {
+            match self.accept_setup(from, (header, sealed), b"", known_account, now, &mut actions) {
+                Ok(_) | Err(Error::Rejected) => {}
+                Err(error) => return Err(error),
+            }
+        }
         if self.listed(&from.account_id)?.is_some_and(|listed| listed.list.removed.contains(&from.device_id)) {
             return Err(Error::Rejected);
         }
         let keys = self.own_keys()?;
-        self.device.receive_deleted(from, content_hash, packet, &keys, now)
+        Ok((self.device.receive_deleted(from, content_hash, packet, &keys, now)?, actions))
     }
 
     /// Tries the packets kept for a session again.
