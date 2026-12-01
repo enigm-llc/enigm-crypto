@@ -3,6 +3,8 @@
 
 use std::time::Instant;
 
+use ecpqai_core::message::{self, Content, Outline, Recipient};
+use ecpqai_core::sending::Sender;
 use ecpqai_core::{frodo, kem, signature};
 use zeroize::Zeroizing;
 
@@ -38,4 +40,17 @@ fn main() {
     let signed = signature::sign(&key, &identity, b"setup", b"message", &[11; 32]).unwrap();
     time("Hybrid signature", 200, || signature::sign(&key, &identity, b"setup", b"message", &[11; 32]).unwrap());
     time("Hybrid verification", 200, || signature::verify(&identity, b"setup", b"message", &signed));
+
+    // A message of 1,000 bytes to 504 devices that already have sessions.
+    let mut senders: Vec<Sender> = (0..504u32)
+        .map(|i| Sender { sid: [i as u8; 16], epoch: 1, n: 0, root: Zeroizing::new([1; 32]), chain_key: Zeroizing::new([i as u8; 32]), setup: None, step: None, epoch_started: 0, threshold: 50, receive_key_id: [0; 32] })
+        .collect();
+    let outline = Outline { conversation_id: vec![1; 16], message_id: [2; 16], sender_account_id: vec![3; 16], sender_device_id: [4; 16], retention: message::KEPT };
+    let content = Content { content_type: 1, sent_at: 0, body: vec![5; 1000] };
+    let device = [6u8; 16];
+    time("Message to 504 devices", 20, || {
+        let object = message::seal(&outline, &content, &[7; 32], &[8; 12]).unwrap();
+        let mut recipients: Vec<_> = senders.iter_mut().map(|sender| Recipient { sender, device_id: &device, state: None, nonce: [9; 12] }).collect();
+        message::packets(&object, message::KEPT, &[7; 32], &mut recipients).unwrap()
+    });
 }

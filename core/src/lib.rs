@@ -6,7 +6,7 @@
 //! independent JavaScript implementation (`tests/pq-vectors.mjs`). FrodoKEM is checked against the
 //! known answers of its reference package. Published keys and the session setup are checked
 //! for their encodings against the Python reference and end to end between two devices, and so
-//! are packets and the two sides of a session.
+//! are packets, the two sides of a session and messages to several devices.
 
 #![deny(unsafe_code)]
 
@@ -17,6 +17,7 @@ pub mod frodo;
 pub mod history;
 pub mod kem;
 pub mod keys;
+pub mod message;
 pub mod packet;
 pub mod padding;
 pub mod primitives;
