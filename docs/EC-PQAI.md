@@ -407,6 +407,13 @@ with the era and first entry hash it was verified against, and holds only
 while the contact's list still starts with that entry. It is not stored by
 the service.
 
+A device sends its marks to the other devices of its account as a control
+payload on the sessions between them, when a mark changes and when a device
+is added. A device accepts such marks only from devices that are active in
+its own account. A user therefore verifies a contact once: the mark follows
+the user to every device, and is lost only when the contact starts from
+zero.
+
 ## 7. Sessions
 
 ### 7.1 Overview
