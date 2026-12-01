@@ -207,6 +207,12 @@ fn cosignature(name: &str, signature_type: u8, key: &[u8], bytes: &[u8], checkpo
     }
 }
 
+/// Verifies one cosignature of a witness over a checkpoint and returns the time it states,
+/// in seconds. `value` is what follows the key identifier in the signature line.
+pub fn verify_cosignature(name: &str, signature_type: u8, key: &[u8], value: &[u8], checkpoint: &Checkpoint) -> Result<u64> {
+    cosignature(name, signature_type, key, value, checkpoint)
+}
+
 /// The witnesses of the policy that have cosigned the note, by position in the policy, with
 /// the time each cosignature states in seconds. A cosignature of a key the policy names that
 /// does not verify condemns the whole note.

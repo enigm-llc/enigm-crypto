@@ -26,6 +26,8 @@ use crate::{
     keys::{Owner, SetupKey, SetupPrivateKey},
     setup::Randomness,
 };
+use crate::transparency::{self, AccountProof, AccountState, Ancestor, Hash, MapProof};
+use crate::{log, root};
 #[cfg(feature = "messaging")]
 use crate::{
     client::{Action, Client, Notice, Published},
@@ -35,7 +37,6 @@ use crate::{
     message::Content,
     random,
     store::Store,
-    transparency::{AccountProof, Ancestor, Hash, MapProof},
 };
 
 pub mod op {
@@ -51,6 +52,21 @@ pub mod op {
     pub const ENVELOPE_SEAL: u16 = 10;
     pub const ENVELOPE_SENDER: u16 = 11;
     pub const ENVELOPE_OPEN: u16 = 12;
+
+    pub const LOG_HASHES: u16 = 20;
+    pub const LOG_LEAF: u16 = 21;
+    pub const LOG_TREE_ROOT: u16 = 22;
+    pub const LOG_INCLUSION_PROOF: u16 = 23;
+    pub const LOG_CONSISTENCY_PROOF: u16 = 24;
+    pub const LOG_MAP_ROOT: u16 = 25;
+    pub const LOG_MAP_PROOF: u16 = 26;
+    pub const LOG_SIGN_CHECKPOINT: u16 = 27;
+    pub const LOG_WITNESS_ANSWER: u16 = 28;
+    pub const ACCOUNT_PROOF_VERIFY: u16 = 29;
+    pub const ROOT_PUBLIC_KEY: u16 = 30;
+    pub const ROOT_SIGN_POLICY: u16 = 31;
+    pub const POLICY_ENCODE: u16 = 32;
+    pub const POLICY_ASSEMBLE: u16 = 33;
 
     pub const CREATE: u16 = 100;
     pub const JOIN: u16 = 101;
@@ -110,6 +126,31 @@ pub fn status(error: Error) -> u8 {
         Error::State => 5,
         Error::Storage => 6,
     }
+}
+
+fn small(value: u64) -> Result<u32> {
+    u32::try_from(value).map_err(|_| Error::Input)
+}
+
+fn byte(value: u64) -> Result<u8> {
+    u8::try_from(value).map_err(|_| Error::Input)
+}
+
+/// Keys and values of the account map, 32 bytes each, one pair after another.
+fn map_entries(data: &[u8]) -> Result<Vec<(Hash, Hash)>> {
+    let flat = hashes(data)?;
+    if flat.len() % 2 != 0 {
+        return Err(Error::Input);
+    }
+    Ok(flat.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect())
+}
+
+/// A root private key: identity seeds, then the three SLH-DSA seeds.
+fn root_key(seeds: &[u8]) -> Result<root::PrivateKey> {
+    let mut reader = crate::encoding::Reader::new(seeds);
+    let key = root::PrivateKey { hybrid: signature::PrivateKey { ed25519: Zeroizing::new(reader.array()?), ml_dsa: Zeroizing::new(reader.array()?) }, slh_dsa: Zeroizing::new(reader.array()?) };
+    reader.finish()?;
+    Ok(key)
 }
 
 /// An identity private key: the Ed25519 seed followed by the ML-DSA seed.
@@ -244,7 +285,6 @@ fn actions(actions: &[Action]) -> Vec<u8> {
     )
 }
 
-#[cfg(feature = "messaging")]
 fn hashes(data: &[u8]) -> Result<Vec<Hash>> {
     if data.len() % 32 != 0 {
         return Err(Error::Input);
@@ -265,7 +305,6 @@ fn entries(items: Vec<&[u8]>) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         .collect()
 }
 
-#[cfg(feature = "messaging")]
 /// last event, map root, inclusion path, map value, left, right, ancestors.
 fn account_proof(data: &[u8]) -> Result<AccountProof> {
     let fields = Arguments::parse(data, 7)?;
@@ -281,7 +320,6 @@ fn roots(data: &[u8]) -> Result<Vec<Vec<u8>>> {
     Ok(unframe(data)?.into_iter().map(<[u8]>::to_vec).collect())
 }
 
-#[cfg(feature = "messaging")]
 fn text(bytes: &[u8]) -> Result<&str> {
     core::str::from_utf8(bytes).map_err(|_| Error::Input)
 }
@@ -334,6 +372,126 @@ pub fn verify(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
                 let held = held.ok_or(Error::Input)?;
                 let members: Vec<Vec<u8>> = held.active.iter().map(|member| frame(&[&member.device_id, &member.identity])).collect();
                 Ok(Results::default().number(u64::from(held.era)).number(u64::from(held.seq)).bytes(&held.head).bytes(&held.genesis).bytes(&list(&members)).finish())
+            }
+            op::LOG_HASHES => {
+                // account, era, seq, entry hash, first entry hash
+                let a = Arguments::parse(input, 5)?;
+                let (era, seq) = (small(a.number(1)?)?, small(a.number(2)?)?);
+                let tag = transparency::account_tag(a.bytes(0));
+                let entry_hash: [u8; 64] = a.array(3)?;
+                Ok(Results::default().bytes(&tag).bytes(&transparency::event(&tag, era, seq, &entry_hash)).bytes(&transparency::value(era, seq, &entry_hash, &a.array(4)?)).finish())
+            }
+            op::LOG_LEAF => {
+                let a = Arguments::parse(input, 2)?;
+                Ok(Results::default().bytes(&transparency::leaf_hash(&transparency::leaf(&a.array(0)?, &a.array(1)?))).finish())
+            }
+            op::LOG_TREE_ROOT => {
+                let a = Arguments::parse(input, 1)?;
+                Ok(Results::default().bytes(&log::tree_root(&hashes(a.bytes(0))?)?).finish())
+            }
+            op::LOG_INCLUSION_PROOF => {
+                let a = Arguments::parse(input, 2)?;
+                let index = usize::try_from(a.number(0)?).map_err(|_| Error::Input)?;
+                Ok(Results::default().bytes(&log::inclusion_proof(index, &hashes(a.bytes(1))?)?.concat()).finish())
+            }
+            op::LOG_CONSISTENCY_PROOF => {
+                let a = Arguments::parse(input, 2)?;
+                let old = usize::try_from(a.number(0)?).map_err(|_| Error::Input)?;
+                Ok(Results::default().bytes(&log::consistency_proof(old, &hashes(a.bytes(1))?)?.concat()).finish())
+            }
+            op::LOG_MAP_ROOT => {
+                let a = Arguments::parse(input, 1)?;
+                Ok(Results::default().bytes(&log::map_root(&map_entries(a.bytes(0))?)?).finish())
+            }
+            op::LOG_MAP_PROOF => {
+                // entries, key
+                let a = Arguments::parse(input, 2)?;
+                let proof = log::map_proof(&map_entries(a.bytes(0))?, &a.array(1)?)?;
+                let ancestors: Vec<Vec<u8>> = proof.ancestors.iter().map(|ancestor| frame(&[&ancestor.key, &ancestor.value, &ancestor.sibling, &[u8::from(ancestor.right)]])).collect();
+                Ok(Results::default().bytes(&proof.value).bytes(&proof.left).bytes(&proof.right).bytes(&list(&ancestors)).finish())
+            }
+            op::LOG_SIGN_CHECKPOINT => {
+                // log identity seeds, origin, size, root, 32 random bytes
+                let a = Arguments::parse(input, 5)?;
+                let key = identity(a.bytes(0))?;
+                let public_key = signature::public_key(&key)?;
+                let origin = text(a.bytes(1))?;
+                let signed = log::sign_checkpoint(&key, &public_key, &checkpoint::Checkpoint { origin: origin.to_string(), size: a.number(2)?, root: a.array(3)? }, &a.array(4)?)?;
+                Ok(Results::default().bytes(signed.as_bytes()).bytes(log::log_vkey(origin, &public_key)?.as_bytes()).bytes(&public_key).finish())
+            }
+            op::LOG_WITNESS_ANSWER => {
+                // origin, size, root, witness name, its keys (list of type and key), answer
+                let a = Arguments::parse(input, 6)?;
+                let held = checkpoint::Checkpoint { origin: text(a.bytes(0))?.to_string(), size: a.number(1)?, root: a.array(2)? };
+                let mut keys = Vec::new();
+                for item in a.list(4)? {
+                    let parts = Arguments::parse(item, 2)?;
+                    keys.push((u8::try_from(parts.number(0)?).map_err(|_| Error::Input)?, parts.bytes(1).to_vec()));
+                }
+                let taken = log::witness_answer(&held, text(a.bytes(3))?, &keys, text(a.bytes(5))?)?;
+                let accepted: Vec<Vec<u8>> = taken.accepted.iter().map(|(signature_type, line)| frame(&[&u64::from(*signature_type).to_be_bytes(), line.as_bytes()])).collect();
+                Ok(Results::default().bytes(&list(&accepted)).number(taken.ignored as u64).finish())
+            }
+            op::ACCOUNT_PROOF_VERIFY => {
+                // size, root, account, era, seq, entry hash, first entry hash, proof
+                let a = Arguments::parse(input, 8)?;
+                let state = AccountState { account_id: a.bytes(2), era: small(a.number(3)?)?, seq: small(a.number(4)?)?, entry_hash: &a.array(5)?, genesis_hash: &a.array(6)? };
+                transparency::verify_account(a.number(0)?, &a.array(1)?, &state, &account_proof(a.bytes(7))?)?;
+                Ok(Results::default().finish())
+            }
+            op::ROOT_PUBLIC_KEY => {
+                let a = Arguments::parse(input, 1)?;
+                Ok(Results::default().bytes(&root::public_key(&root_key(a.bytes(0))?)?).finish())
+            }
+            op::ROOT_SIGN_POLICY => {
+                // root key seeds, policy, 32 random bytes
+                let a = Arguments::parse(input, 3)?;
+                let key = root_key(a.bytes(0))?;
+                // Only a policy that decodes is signed.
+                Policy::decode(a.bytes(1))?;
+                Ok(Results::default().bytes(&root::sign(&key, &root::public_key(&key)?, policy::PURPOSE, a.bytes(1), &a.array(2)?)?).finish())
+            }
+            op::POLICY_ENCODE => {
+                // serial, issued, expires, write suites, read suites, minimum version, deep step
+                // days, log keys, witnesses, quorum, post-quantum quorum, both quorum
+                let a = Arguments::parse(input, 12)?;
+                let suites = |index: usize| -> Result<Vec<u16>> { a.list(index)?.into_iter().map(|item| u16::try_from(u64::from_be_bytes(item.try_into().map_err(|_| Error::Input)?)).map_err(|_| Error::Input)).collect() };
+                let mut log_keys = Vec::new();
+                for item in a.list(7)? {
+                    let parts = Arguments::parse(item, 4)?;
+                    log_keys.push(policy::LogKey { origin: parts.bytes(0).to_vec(), key: parts.bytes(1).to_vec(), not_before: parts.number(2)?, not_after: parts.number(3)? });
+                }
+                let mut witnesses = Vec::new();
+                for item in a.list(8)? {
+                    let parts = Arguments::parse(item, 4)?;
+                    witnesses.push(policy::Witness { name: parts.bytes(0).to_vec(), operator: byte(parts.number(1)?)?, signature_type: byte(parts.number(2)?)?, key: parts.bytes(3).to_vec() });
+                }
+                let encoded = Policy {
+                    serial: small(a.number(0)?)?,
+                    issued: a.number(1)?,
+                    expires: a.number(2)?,
+                    write_suites: suites(3)?,
+                    read_suites: suites(4)?,
+                    min_protocol_version: byte(a.number(5)?)?,
+                    deep_step_days: u16::try_from(a.number(6)?).map_err(|_| Error::Input)?,
+                    log_keys,
+                    witnesses,
+                    witness_quorum: byte(a.number(9)?)?,
+                    witness_quorum_pq: byte(a.number(10)?)?,
+                    witness_quorum_both: byte(a.number(11)?)?,
+                }
+                .encode()?;
+                Ok(Results::default().bytes(&encoded).finish())
+            }
+            op::POLICY_ASSEMBLE => {
+                // policy, signatures (list of root index and signature)
+                let a = Arguments::parse(input, 2)?;
+                let mut signatures = Vec::new();
+                for item in a.list(1)? {
+                    let parts = Arguments::parse(item, 2)?;
+                    signatures.push((byte(parts.number(0)?)?, parts.bytes(1).to_vec()));
+                }
+                Ok(Results::default().bytes(&policy::Signed { policy: a.bytes(0).to_vec(), signatures }.encode()?).finish())
             }
             op::IDENTITY_PUBLIC_KEY => {
                 let a = Arguments::parse(input, 1)?;

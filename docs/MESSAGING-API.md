@@ -97,6 +97,20 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 10 envelope seal | identity seeds, recipient identity key, recipient key, its signature, context, payload, time, 204 random bytes | envelope |
 | 11 envelope sender | own identity key, own key, its private part, context, envelope, time | sender key identifier, transcript |
 | 12 envelope open | the same, then the sender's identity key | sender key identifier, transcript, payload |
+| 20 log hashes | account, era, seq, entry hash, first entry hash | map key, event, map value |
+| 21 log leaf | event, map root | leaf hash |
+| 22 log tree root | leaf hashes, joined | root |
+| 23 log inclusion proof | leaf index, leaf hashes | proof, joined |
+| 24 log consistency proof | earlier size, leaf hashes | proof, joined |
+| 25 log map root | entries sorted by key (list of key and value) | root |
+| 26 log map proof | entries, key | value, left neighbour, right neighbour, ancestors (list of key, value, sibling, side) |
+| 27 log sign checkpoint | log identity seeds, origin, size, root, 32 random bytes | signed note, verifier key of the note line, log identity key |
+| 28 log witness answer | origin, size, root, witness name, its keys (list of type and key), answer | accepted lines (list of type and line), lines ignored |
+| 29 account proof verify | size, root, account, era, seq, entry hash, first entry hash, proof | |
+| 30 root public key | root key seeds (160 bytes) | root key |
+| 31 root sign policy | root key seeds, policy, 32 random bytes | signature |
+| 32 policy encode | serial, issued, expires, write suites, read suites, minimum version, deep step days, log keys (list of origin, key, not before, not after), witnesses (list of name, operator, type, key), quorum, post-quantum quorum, both quorum | policy |
+| 33 policy assemble | policy, signatures (list of root index and signature) | signed policy |
 | 100 create | path, storage key, known generation, device secret, account, time, era, head of the previous era | device, entry, signature, setup key, signature, receive key, signature, generation |
 | 101 join | path, storage key, known generation, device secret, account, time | device, identity key, setup key, signature, receive key, signature, generation |
 | 102 open | path, storage key, known generation, device secret, account, device | restored, generation |
@@ -183,8 +197,9 @@ npm run test:jsi-binding       # macOS: the binding in Hermes, with sanitizers
 
 ### Without a device
 
-Operations 1 to 12 need no device and no store: verification, identities and
-one-shot envelopes. Built with the feature `frodo` alone, the core contains
+Operations 1 to 33 need no device and no store: verification, identities,
+one-shot envelopes, and what a service and its administrators do (the log,
+checkpoints, witness answers, root keys and policies). Built with the feature `frodo` alone, the core contains
 only them and compiles to WebAssembly:
 
 ```sh
@@ -198,6 +213,39 @@ const core = new Envelopes(await wasmBridge(bytesOfTheWasmFile));
 const list = await core.verifyDeviceList(entries);
 const envelope = await core.seal(seeds, recipientIdentity, recipientKey, context, payload, Date.now(), random(204));
 ```
+
+### For a service
+
+`LogOperator` builds the key transparency log and `PolicyAuthority` signs the
+policy. Neither keeps state: the service stores leaves and map entries and
+passes them in.
+
+```ts
+import {LogOperator, PolicyAuthority, wasmBridge} from '@enigm/crypto/messaging';
+
+const core = await wasmBridge(bytesOfTheWasmFile);
+const log = new LogOperator(core);
+
+const hashes = await log.hashes({accountId, era, seq, entryHash, firstEntryHash});
+leaves.push(await log.leaf(hashes.event, await log.mapRoot(map)));
+const root = await log.treeRoot(leaves);
+const {note} = await log.signCheckpoint(logSeeds, origin, leaves.length, root, random(32));
+
+// What a witness returns is checked before it is stored. Every line it sent
+// under a key of the policy is kept, one per signature type.
+const taken = await log.witnessAnswer({origin, size: leaves.length, root}, name, keys, answer);
+const published = note + taken.lines.map(item => item.line + '\n').join('');
+
+const authority = new PolicyAuthority(core);
+const policy = await authority.encode(fields);
+const signed = await authority.assemble(policy, [
+  {root: 0, signature: await authority.sign(firstHolderSeeds, policy, random(32))},
+  {root: 2, signature: await authority.sign(secondHolderSeeds, policy, random(32))},
+]);
+```
+
+Root key seeds are held offline by their holders. `sign` runs where the
+holder is; `assemble` needs no secret.
 
 This is what a browser or a server uses to check device lists, policies and
 checkpoints, and to exchange envelopes. In a browser the caller holds the

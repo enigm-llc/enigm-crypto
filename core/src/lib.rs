@@ -32,6 +32,7 @@ pub mod frodo;
 pub mod history;
 pub mod kem;
 pub mod linking;
+pub mod log;
 pub mod keys;
 #[cfg(feature = "frodo")]
 pub mod message;

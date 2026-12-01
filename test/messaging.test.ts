@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
+import {createHash, createPrivateKey, createPublicKey, sign as signEd25519} from 'node:crypto';
 import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
-  EcPqaiError, Envelopes, MessagingClient, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
+  EcPqaiError, Envelopes, LogOperator, MessagingClient, PolicyAuthority, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
   type Created, type Peer, type Published, type Sent,
 } from '../src/messaging/index.ts';
 import {chunks, number, toFlag, toNumber, utf8} from '../src/messaging/wire.ts';
@@ -463,5 +464,115 @@ test('one-shot envelopes work in WebAssembly and between the two cores', {skip: 
     assert.equal(await native.verifySignature(aliceIdentity, 'other', utf8('statement'), signature), false);
   } finally {
     nativeBridge.close();
+  }
+});
+
+test('a service built only with the library is accepted by clients', {skip: skipWasm}, async () => {
+  // Everything the service does here runs in the WebAssembly core, as it would in Node:
+  // root keys and policy, the log, checkpoints, the answers of a witness.
+  const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const wasm = await wasmBridge(readFileSync(WASM));
+  const [authority, operator, keys] = [new PolicyAuthority(wasm), new LogOperator(wasm), new Envelopes(wasm)];
+  const origin = 'keys.example/v2';
+
+  // Four root keys; two of their holders sign.
+  const rootSeeds = [random(160), random(160), random(160), random(160)];
+  const roots = await Promise.all(rootSeeds.map(seeds => authority.rootPublicKey(seeds)));
+  const logSeeds = random(64);
+  const logPublicKey = await keys.identityPublicKey(logSeeds);
+
+  // A witness, played with Node's own Ed25519: cosignature/v1 over the checkpoint text.
+  const witnessName = 'w.example/one';
+  const witnessPrivate = createPrivateKey({key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), random(32)]), format: 'der', type: 'pkcs8'});
+  const witnessKey = new Uint8Array(createPublicKey(witnessPrivate).export({format: 'der', type: 'spki'}).subarray(12));
+  const cosign = (text: string, seconds: number) => {
+    const id = createHash('sha256').update(witnessName).update('\n').update(Uint8Array.of(4)).update(witnessKey).digest().subarray(0, 4);
+    const time = Buffer.alloc(8);
+    time.writeBigUInt64BE(BigInt(seconds));
+    const signature = signEd25519(null, Buffer.from(`cosignature/v1\ntime ${seconds}\n${text}`), witnessPrivate);
+    return `\u2014 ${witnessName} ${Buffer.concat([id, time, signature]).toString('base64')}\n`;
+  };
+
+  const policy = await authority.encode({
+    serial: 1, issued: NOW - DAY, expires: NOW + 60 * DAY, writeSuites: [1], readSuites: [1], minProtocolVersion: 1, deepStepDays: 0,
+    logKeys: [{origin, key: logPublicKey, notBefore: NOW - DAY, notAfter: NOW + 60 * DAY}],
+    witnesses: [{name: witnessName, operator: 1, type: 4, key: witnessKey}],
+    quorum: 1, quorumPostQuantum: 0, quorumBoth: 0,
+  });
+  const signed = await authority.assemble(policy, [
+    {root: 0, signature: await authority.sign(rootSeeds[0]!, policy, random(32))},
+    {root: 3, signature: await authority.sign(rootSeeds[3]!, policy, random(32))},
+  ]);
+
+  // The log: leaves, and the account map sorted by key.
+  const leaves: Bytes[] = [];
+  let map: {tag: Bytes; value: Bytes}[] = [];
+  let lastEvent: Bytes = new Uint8Array(32);
+  const record = async (accountId: Bytes, entries: readonly Published[]) => {
+    const list = await keys.verifyDeviceList(entries);
+    const hashes = await operator.hashes({accountId, era: list.era, seq: list.seq, entryHash: list.head, firstEntryHash: list.genesis});
+    map = [...map.filter(entry => Buffer.compare(entry.tag, hashes.tag) !== 0), {tag: hashes.tag, value: hashes.value}].sort((a, b) => Buffer.compare(a.tag, b.tag));
+    lastEvent = hashes.event;
+    leaves.push(await operator.leaf(hashes.event, await operator.mapRoot(map)));
+    return hashes.tag;
+  };
+  const checkpoint = async () => {
+    const root = await operator.treeRoot(leaves);
+    const {note, vkey} = await operator.signCheckpoint(logSeeds, origin, leaves.length, root, random(32));
+    assert.match(vkey, /^keys\.example\/v2\+[0-9a-f]{8}\+/);
+    const text = note.split('\n\n')[0] + '\n';
+    const answer = cosign(text, Math.floor(NOW / 1000) - 5) + '\u2014 someone.else AAAAAAAAAAAAAAAA\n';
+    const taken = await operator.witnessAnswer({origin, size: leaves.length, root}, witnessName, [{type: 4, key: witnessKey}], answer);
+    assert.equal(taken.lines.length, 1);
+    assert.equal(taken.ignored, 1);
+    return utf8(note + taken.lines.map(item => item.line + '\n').join(''));
+  };
+
+  const directory = mkdtempSync(join(tmpdir(), 'ecpqai-ts-service-'));
+  const bridges = [new ProcessBridge(), new ProcessBridge()];
+  try {
+    const users = [];
+    for (const [index, bridge] of bridges.entries()) {
+      const {client, created} = await MessagingClient.create(bridge, options(directory, 30 + index), NOW);
+      const accountId = new Uint8Array(16).fill(30 + index);
+      const tag = await record(accountId, [created.entry]);
+      users.push({client, created, accountId, tag, peer: {accountId, deviceId: created.deviceId}});
+    }
+    const note = await checkpoint();
+    for (const user of users) {
+      await user.client.usePolicy(signed, roots, NOW);
+      await user.client.useCheckpoint(note, [], NOW);
+    }
+    const [alice, bob] = [users[0]!, users[1]!];
+    const proof = await operator.accountProof(map, bob.tag, lastEvent, leaves);
+    await alice.client.acceptList(bob.accountId, [bob.created.entry], proof);
+    await alice.client.acceptKeys(bob.peer, {setupKey: bob.created.setupKey, receiveKey: bob.created.receiveKey}, NOW);
+    await bob.client.acceptList(alice.accountId, [alice.created.entry]);
+    await bob.client.acceptKeys(alice.peer, {receiveKey: alice.created.receiveKey}, NOW);
+
+    await alice.client.prepareSession(bob.peer, NOW);
+    const sent = await alice.client.send(CONVERSATION, [bob.accountId], text('through a service made of the library'), NOW);
+    await bob.client.receive({from: alice.peer, conversationId: CONVERSATION, messageId: sent.messageId, contentHash: sent.contentHash, packet: sent.packets[0]!.packet, knownAccount: true}, NOW);
+    const content = await bob.client.read(sent.object, CONVERSATION, sent.messageId, alice.peer);
+    assert.equal(Buffer.from(content.body).toString(), 'through a service made of the library');
+
+    // A later checkpoint extends the first; the service proves it.
+    const oldSize = leaves.length;
+    await record(new Uint8Array(16).fill(99), [alice.created.entry].map(entry => entry)).catch(() => undefined);
+    leaves.push(await operator.leaf(lastEvent, await operator.mapRoot(map)));
+    const later = await checkpoint();
+    await alice.client.useCheckpoint(later, await operator.consistencyProof(oldSize, leaves), NOW);
+    await assert.rejects(alice.client.useCheckpoint(note, [], NOW), {status: 'rejected'});
+    // The service checks a proof the way a client would, before serving it.
+    const list = await keys.verifyDeviceList([bob.created.entry]);
+    const root = await operator.treeRoot(leaves);
+    const fresh = await operator.accountProof(map, bob.tag, lastEvent, leaves);
+    await operator.verifyAccountProof(leaves.length, root, {accountId: bob.accountId, era: list.era, seq: list.seq, entryHash: list.head, firstEntryHash: list.genesis}, fresh);
+    // A policy signed by one holder only is not accepted.
+    const single = await authority.assemble(policy, [{root: 1, signature: await authority.sign(rootSeeds[1]!, policy, random(32))}]);
+    await assert.rejects(keys.acceptPolicy(single, roots, 0, NOW), {status: 'rejected'});
+  } finally {
+    for (const bridge of bridges) bridge.close();
+    rmSync(directory, {recursive: true, force: true});
   }
 });
