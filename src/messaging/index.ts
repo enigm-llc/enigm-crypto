@@ -2,6 +2,7 @@ export {EcPqaiError, type Bridge, type Status} from './bridge.js';
 export {Envelopes, MessagingClient, Verifier, type EnvelopeKey} from './client.js';
 export {nativeBridge, type NativeBridge} from './native.js';
 export {LogOperator, PolicyAuthority, type AccountEntry, type PolicyFields, type PolicyWitness, type WitnessKey} from './server.js';
+export {ServiceClient, type Accepted, type QueueItem, type ServicePost} from './service.js';
 export type * from './types.js';
 export {wasmBridge} from './wasm.js';
 export {Op, frame, unframe, type Bytes} from './wire.js';
