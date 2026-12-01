@@ -180,3 +180,20 @@ fn a_policy_cannot_ask_for_more_than_its_witnesses_can_give() {
     assert_eq!(Policy::decode(&longer).err(), Some(Error::Input));
     assert_eq!(Policy::decode(&encoded[..encoded.len() - 1]).err(), Some(Error::Input));
 }
+
+/// The verification the clients rely on, against the vectors NIST publishes for FIPS 205.
+#[test]
+fn slh_dsa_matches_the_official_vectors() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/kat/slh-dsa-sha2-256s-sigver.json");
+    let vectors: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let hex = |value: &serde_json::Value| -> Vec<u8> {
+        let text = value.as_str().unwrap();
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    };
+    let tests = vectors["tests"].as_array().unwrap();
+    assert!(tests.iter().filter(|test| test["testPassed"].as_bool().unwrap()).count() >= 2);
+    for test in tests {
+        let verified = root::slh_dsa_verify(&hex(&test["pk"]), &hex(&test["message"]), &hex(&test["context"]), &hex(&test["signature"]));
+        assert_eq!(verified, test["testPassed"].as_bool().unwrap(), "case {}: {}", test["tcId"], test["reason"]);
+    }
+}
