@@ -108,6 +108,19 @@ void frodo_unpack(uint16_t *out, const size_t outlen, const unsigned char *in, c
 }
 
 
+static inline int8_t value_barrier(int8_t value)
+{ // Hides the value from the optimizer, so that a selection by mask is not turned into a
+  // conditional move or a branch on a secret.
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+r"(value));
+    return value;
+#else
+    volatile int8_t hidden = value;
+    return hidden;
+#endif
+}
+
+
 int8_t ct_verify(const uint16_t *a, const uint16_t *b, size_t len) 
 { // Compare two arrays in constant time.
   // Returns 0 if the byte arrays are equal, -1 otherwise.
@@ -118,7 +131,7 @@ int8_t ct_verify(const uint16_t *a, const uint16_t *b, size_t len)
     }
 
     r = (-(int16_t)(r >> 1) | -(int16_t)(r & 1)) >> (8*sizeof(uint16_t)-1);
-    return (int8_t)r;
+    return value_barrier((int8_t)r);
 }
 
 
@@ -126,6 +139,7 @@ void ct_select(uint8_t *r, const uint8_t *a, const uint8_t *b, size_t len, int8_
 { // Select one of the two input arrays to be moved to r
   // If (selector == 0) then load r with a, else if (selector == -1) load r with b
 
+    selector = value_barrier(selector);
     for (size_t i = 0; i < len; i++) {
         r[i] = (~selector & a[i]) | (selector & b[i]);
     }

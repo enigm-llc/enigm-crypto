@@ -91,3 +91,22 @@ fn sizes_are_checked() {
     assert_eq!(frodo::decapsulate(&[0; 10], &[0; frodo::CIPHERTEXT]).unwrap_err(), Error::Input);
     assert_eq!(frodo::decapsulate(&[0; frodo::PRIVATE_KEY], &[0; 10]).unwrap_err(), Error::Input);
 }
+
+/// The selection between the real secret and the rejection value must not depend on which
+/// one is chosen. This checks the result; the generated code is checked on the release
+/// binaries.
+#[test]
+fn rejection_is_deterministic_and_differs_per_ciphertext() {
+    let (public_key, private_key) = frodo::keypair(&[1; frodo::KEYGEN_RANDOMNESS]).unwrap();
+    let (cipher_text, secret) = frodo::encapsulate(&public_key, &[2; frodo::ENCAPSULATION_RANDOMNESS]).unwrap();
+    let mut first = cipher_text.clone();
+    first[100] ^= 1;
+    let mut second = cipher_text.clone();
+    second[frodo::CIPHERTEXT - 1] ^= 1;
+    let rejected_first = frodo::decapsulate(&private_key, &first).unwrap();
+    let rejected_second = frodo::decapsulate(&private_key, &second).unwrap();
+    assert_eq!(rejected_first.to_vec(), frodo::decapsulate(&private_key, &first).unwrap().to_vec());
+    assert_ne!(rejected_first.to_vec(), secret.to_vec());
+    assert_ne!(rejected_first.to_vec(), rejected_second.to_vec());
+    assert_eq!(frodo::decapsulate(&private_key, &cipher_text).unwrap().to_vec(), secret.to_vec());
+}

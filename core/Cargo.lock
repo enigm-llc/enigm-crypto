@@ -182,6 +182,7 @@ dependencies = [
  "ml-kem",
  "serde_json",
  "sha2",
+ "subtle",
  "zeroize",
 ]
 
