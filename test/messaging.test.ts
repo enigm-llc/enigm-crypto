@@ -289,3 +289,34 @@ test('attachments are encrypted in chunks and checked against their hash', {skip
     bridge.close();
   }
 });
+
+test('the native bridge maps results and statuses, and refuses to work without the core', async () => {
+  const {nativeBridge} = await import('../src/messaging/native.ts');
+  const host = globalThis as Record<string, unknown>;
+  assert.throws(() => nativeBridge(), {status: 'failed'});
+
+  const calls: number[] = [];
+  let closed = 0;
+  host.__ecpqai = {
+    abiVersion: 1,
+    open: () => 7,
+    close: (session: number) => { closed = session; },
+    call(session: number, operation: number, input: Bytes, resolve: (result: ArrayBuffer) => void, reject: (status: number) => void) {
+      calls.push(session, operation);
+      if (operation === 1) resolve(Uint8Array.from(input).reverse().buffer);
+      else reject(operation);
+    },
+  };
+  try {
+    const bridge = nativeBridge();
+    assert.deepEqual(await bridge.call(1, Uint8Array.of(1, 2, 3)), Uint8Array.of(3, 2, 1));
+    await assert.rejects(bridge.call(4, new Uint8Array()), {status: 'waiting'});
+    await assert.rejects(bridge.call(-1, new Uint8Array()), {status: 'failed'});
+    assert.deepEqual(calls, [7, 1, 7, 4, 7, -1]);
+    bridge.close();
+    assert.equal(closed, 7);
+    await assert.rejects(bridge.call(1, new Uint8Array()), {status: 'state'});
+  } finally {
+    delete host.__ecpqai;
+  }
+});

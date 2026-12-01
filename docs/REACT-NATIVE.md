@@ -93,3 +93,24 @@ acceptance. Verify cold startup, native entropy, secure persistence, delayed mes
 history/recovery, account isolation, and image/audio/video/document behavior on each supported
 platform. Remove application compatibility shims only after all dependencies and device paths
 are verified. The iOS native engine is optional for correctness; Android ships no native module yet.
+
+## Messaging core
+
+Messaging (`@enigm/crypto/messaging`) runs in a second native library, built
+from `core/`. Its binding is `cpp/EcpqaiJsi.cpp`, shared by both platforms,
+and installs `globalThis.__ecpqai`; `nativeBridge()` in the library requests
+the `Ecpqai` module and wraps it. Unlike the primitive engine there is no
+JavaScript fallback: without the native core, messaging is refused.
+
+Calls copy their input, run on a worker thread of the binding in the order
+they were made, and answer on the JavaScript thread.
+
+| Platform | State |
+| --- | --- |
+| iOS | `ios/Ecpqai.mm` and `scripts/build-ios-core.sh` are written. They have not been built with Xcode or run on a device yet. |
+| Android | Not written. The binding in `cpp/` is the part to reuse; the module, the CMake build and the `cargo-ndk` build follow the plan in `ANDROID-NATIVE-PLAN.md`. |
+
+Before either ships: build with the release toolchain, run the vectors of
+`core/tests` on a device, and run the constant-time checks of the
+specification on the ARM64 binary. The FrodoKEM code in `core/vendor`
+carries a change that exists for Clang; it has been checked with GCC only.
