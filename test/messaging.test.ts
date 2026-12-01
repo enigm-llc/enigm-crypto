@@ -180,6 +180,17 @@ test('two accounts exchange messages through the core', {skip}, async () => {
     assert.equal(Buffer.from(content.body).toString(), 'hello bob');
     assert.equal(content.sentAt, NOW);
 
+    // The two users verify each other: one scans, the other compares the digits.
+    const shown = await bob.client.verification(alice.accountId);
+    assert.match(shown.digits, /^\d{60}$/);
+    assert.equal((await alice.client.verification(bob.accountId)).digits, shown.digits);
+    assert.equal(await alice.client.isVerified(bob.accountId), false);
+    assert.deepEqual((await alice.client.verifyScanned(shown.code)).accountId, bob.accountId);
+    assert.equal(await alice.client.isVerified(bob.accountId), true);
+    await assert.rejects(bob.client.verifyScanned(shown.code), {status: 'input'});
+    await bob.client.setVerified(alice.accountId, true);
+    assert.equal(await bob.client.isVerified(alice.accountId), true);
+
     // Delivered again, it is acknowledged with the same capsule and not processed twice.
     const again = await bob.client.receive(deliveryOf(sent, alice, bob), NOW);
     assert.equal(again.new, false);

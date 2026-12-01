@@ -445,6 +445,36 @@ export class MessagingClient extends Verifier {
     return toNumber(at(await this.run(Op.confirmHistory, [number(epoch), check, number(now)]), 0));
   }
 
+  /**
+   * What to show on a contact's security screen: a code for the contact to
+   * scan, and sixty digits that are the same on both phones. Both depend only
+   * on how each account's device list began.
+   */
+  async verification(accountId: Bytes): Promise<{code: Bytes; digits: string}> {
+    const parts = await this.run(Op.verification, [accountId]);
+    return {code: at(parts, 0), digits: fromUtf8(at(parts, 1))};
+  }
+
+  /**
+   * Checks the code scanned from a contact's screen and marks the contact as
+   * verified. Rejects with `rejected`, and raises an alert, if the two phones
+   * hold different device lists; with `input` if the code is not for this user.
+   */
+  async verifyScanned(code: Bytes): Promise<{accountId: Bytes; generation: number}> {
+    const parts = await this.run(Op.verifyScanned, [code]);
+    return {accountId: at(parts, 0), generation: toNumber(at(parts, 1))};
+  }
+
+  /** Sets or removes the mark after the user compared the digits by eye. */
+  async setVerified(accountId: Bytes, verified: boolean): Promise<number> {
+    return toNumber(at(await this.run(Op.setVerified, [accountId, flag(verified)]), 0));
+  }
+
+  /** Whether a contact is verified. False again once the contact has started from zero. */
+  async isVerified(accountId: Bytes): Promise<boolean> {
+    return toFlag(at(await this.run(Op.isVerified, [accountId]), 0));
+  }
+
   /** Why sending is stopped, if it is. */
   async alerted(): Promise<Bytes | undefined> {
     return optional(at(await this.run(Op.alerted, []), 0));

@@ -128,6 +128,10 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 135 remove device | device identifier, time | entry, signature, generation |
 | 140 rotate history | | packets, new epoch, check, link, generation |
 | 141 confirm history | epoch, check, time | generation |
+| 142 verification | account | code to show, sixty digits |
+| 143 verify scanned | code | account, generation |
+| 144 set verified | account, flag | generation |
+| 145 is verified | account | flag |
 | 150 alerted | | reason or empty |
 | 151 clear alert | | generation |
 | 152 recover from restore | | devices, generation |

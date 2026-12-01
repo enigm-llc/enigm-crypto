@@ -712,3 +712,64 @@ fn deleted_messages_advance_the_session_and_old_records_are_cleared() {
     let delivery = Delivery { from: &alice.peer(), conversation_id: &CONVERSATION, message_id: &[9; 16], content_hash: &first.object.content_hash, packet: &first.packets[0].1 };
     assert!(bob.client.receive(&delivery, true, later + DAY).is_err());
 }
+
+#[test]
+fn two_users_verify_each_other_and_the_mark_follows_the_account() {
+    let directory = Directory::new("verification");
+    let (mut alice, mut bob, mut log) = connected(&directory);
+    assert!(!alice.client.is_verified(&bob.account_id).unwrap());
+
+    // Both see the same sixty digits.
+    let digits = alice.client.verification_digits(&bob.account_id).unwrap();
+    assert_eq!(digits, bob.client.verification_digits(&alice.account_id).unwrap());
+    assert_eq!(digits.len(), 60);
+
+    // Alice scans the code on Bob's screen.
+    let shown = bob.client.verification_code(&alice.account_id).unwrap();
+    assert_eq!(alice.client.verify_scanned(&shown).unwrap(), bob.account_id);
+    assert!(alice.client.is_verified(&bob.account_id).unwrap());
+    // Scanning verifies in one direction: Bob has not looked at Alice's screen yet.
+    assert!(!bob.client.is_verified(&alice.account_id).unwrap());
+    // Bob compares the digits instead and confirms.
+    bob.client.set_verified(&alice.account_id, true).unwrap();
+    assert!(bob.client.is_verified(&alice.account_id).unwrap());
+
+    // A code made for another contact, or one's own, is not accepted.
+    assert_eq!(bob.client.verify_scanned(&shown).err(), Some(Error::Input));
+    let mut altered = shown.clone();
+    altered[0] = 3;
+    assert_eq!(alice.client.verify_scanned(&altered).err(), Some(Error::Input));
+
+    // Bob adds a device and renews his keys: nothing changes for Alice.
+    let added = bob.client.add_device([0x77; 16], &signature::public_key(&signature::PrivateKey { ed25519: Zeroizing::new([0x71; 32]), ml_dsa: Zeroizing::new([0x72; 32]) }).unwrap(), NOW).unwrap();
+    bob.entries.push((added.encoded, added.signature));
+    alice.client.accept_list(&bob.account_id, &bob.entries[1..], None).unwrap();
+    bob.client.maintenance(NOW + 8 * DAY, true).unwrap();
+    assert!(alice.client.is_verified(&bob.account_id).unwrap());
+    assert_eq!(alice.client.verification_digits(&bob.account_id).unwrap(), digits);
+
+    // Someone starts Bob's account from zero: the mark no longer holds, and the digits
+    // change.
+    let store = Store::open(&directory.0.join("zero.db"), &STORAGE_KEY, 0, random(8800)).unwrap();
+    let (fresh, entry, _) = Client::create(store, &bob.account_id, random(8801), NOW, 1, bob.list().head).unwrap();
+    log.record(&fresh.device_list(&bob.account_id).unwrap().unwrap());
+    alice.sync(&log, NOW);
+    let change = alice.client.accept_list(&bob.account_id, &[(entry.encoded, entry.signature)], Some(&log.proof(&bob.account_id))).unwrap();
+    assert!(change.new_era);
+    assert!(!alice.client.is_verified(&bob.account_id).unwrap());
+    assert_ne!(alice.client.verification_digits(&bob.account_id).unwrap(), digits);
+}
+
+#[test]
+fn a_verification_that_does_not_match_raises_an_alert() {
+    let directory = Directory::new("verification-mismatch");
+    let (mut alice, bob, _log) = connected(&directory);
+    // The code on Bob's screen says his device holds another first entry for Alice than the
+    // one her list really starts with: someone showed Bob another list for her.
+    let mut shown = bob.client.verification_code(&alice.account_id).unwrap();
+    let last = shown.len() - 1;
+    shown[last] ^= 1;
+    assert_eq!(alice.client.verify_scanned(&shown).err(), Some(Error::Rejected));
+    assert!(!alice.client.is_verified(&bob.account_id).unwrap());
+    assert!(alice.client.alerted().unwrap().is_some());
+}

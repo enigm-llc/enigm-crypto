@@ -40,6 +40,11 @@ const ASKED: u8 = 45;
 const HISTORY_ROTATED: u8 = 46;
 const PENDING_LINK: u8 = 47;
 const PREVIOUS_ERA: u8 = 48;
+const VERIFIED: u8 = 49;
+
+/// First byte of the code two users scan to verify each other. Other codes of the
+/// application start differently, so that one cannot be taken for another.
+pub const VERIFICATION_CODE_TYPE: u8 = 2;
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const HOUR: u64 = 60 * 60 * 1000;
@@ -1166,6 +1171,98 @@ impl Client {
             batch.put(HISTORY_ROTATED, b"", &now.to_be_bytes());
         }
         self.device.write(batch)
+    }
+
+    // Verification between users (section 6.5)
+
+    /// The first entry of the era held for an account, with the era.
+    fn origin(&self, account_id: &[u8]) -> Result<(u32, [u8; 64])> {
+        let listed = self.listed(account_id)?.ok_or(Error::State)?;
+        Ok((listed.list.era, listed.list.genesis))
+    }
+
+    /// The sixty digits both users see for each other. They depend only on the first entry
+    /// of each account's device list, so they stay the same when either adds, removes or
+    /// renews a device, and change when either starts from zero.
+    pub fn verification_digits(&self, account_id: &[u8]) -> Result<String> {
+        let own = self.origin(self.device.account_id())?.1;
+        let theirs = self.origin(account_id)?.1;
+        Ok(crate::devices::verification_code(&own, &theirs))
+    }
+
+    /// The code to show a contact for scanning: this account and the first entry of its
+    /// device list, and the first entry this device holds for the contact.
+    pub fn verification_code(&self, account_id: &[u8]) -> Result<Vec<u8>> {
+        let (own_era, own) = self.origin(self.device.account_id())?;
+        let (their_era, theirs) = self.origin(account_id)?;
+        let mut out = vec![VERIFICATION_CODE_TYPE, 1];
+        out.extend_from_slice(&vec(self.device.account_id()));
+        out.extend_from_slice(&own_era.to_be_bytes());
+        out.extend_from_slice(&own);
+        out.extend_from_slice(&vec(account_id));
+        out.extend_from_slice(&their_era.to_be_bytes());
+        out.extend_from_slice(&theirs);
+        Ok(out)
+    }
+
+    /// Checks the code scanned from a contact's screen and marks that contact as verified.
+    /// The code says what the contact's device holds for both accounts; both must be what
+    /// this device holds. A difference means someone is shown another device list: it
+    /// raises an alert and returns `Rejected`. Returns the contact's account.
+    pub fn verify_scanned(&mut self, code: &[u8]) -> Result<Vec<u8>> {
+        let mut reader = Reader::new(code);
+        if reader.u8()? != VERIFICATION_CODE_TYPE || reader.u8()? != 1 {
+            return Err(Error::Input);
+        }
+        let their_account = reader.vec(16, 64)?.to_vec();
+        let their_era = reader.u32()?;
+        let their_origin: [u8; 64] = reader.array()?;
+        let about_account = reader.vec(16, 64)?;
+        let about_era = reader.u32()?;
+        let about_origin: [u8; 64] = reader.array()?;
+        reader.finish()?;
+        if about_account != self.device.account_id() || their_account == self.device.account_id() {
+            // A code made for someone else, or this user's own.
+            return Err(Error::Input);
+        }
+        let held = self.origin(&their_account)?;
+        let own = self.origin(self.device.account_id())?;
+        if held != (their_era, their_origin) || own != (about_era, about_origin) {
+            self.alert(&[&b"verification failed for "[..], &their_account].concat())?;
+            return Err(Error::Rejected);
+        }
+        self.set_verified(&their_account, true)?;
+        Ok(their_account)
+    }
+
+    /// Marks a contact as verified after the user compared the sixty digits, or removes
+    /// the mark. The mark is tied to the first entry held now.
+    pub fn set_verified(&mut self, account_id: &[u8], verified: bool) -> Result<u64> {
+        let mut batch = Batch::new();
+        if verified {
+            let (era, origin) = self.origin(account_id)?;
+            let mut record = era.to_be_bytes().to_vec();
+            record.extend_from_slice(&origin);
+            batch.put(VERIFIED, account_id, &record);
+        } else {
+            batch.delete(VERIFIED, account_id);
+        }
+        self.device.write(batch)
+    }
+
+    /// Whether a contact is verified: it was marked, and its device list still starts with
+    /// the entry it started with then. A contact that started from zero is no longer
+    /// verified, whatever was marked before.
+    pub fn is_verified(&self, account_id: &[u8]) -> Result<bool> {
+        let Some(record) = self.device.record(VERIFIED, account_id)? else {
+            return Ok(false);
+        };
+        let Some(listed) = self.listed(account_id)? else {
+            return Ok(false);
+        };
+        let mut current = listed.list.era.to_be_bytes().to_vec();
+        current.extend_from_slice(&listed.list.genesis);
+        Ok(record[..] == current[..])
     }
 
     /// After a restore (section 14.1): forgets the sending sessions and returns the devices

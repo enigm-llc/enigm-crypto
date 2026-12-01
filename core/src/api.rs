@@ -83,6 +83,10 @@ pub mod op {
     pub const REMOVE_DEVICE: u16 = 135;
     pub const ROTATE_HISTORY: u16 = 140;
     pub const CONFIRM_HISTORY: u16 = 141;
+    pub const VERIFICATION: u16 = 142;
+    pub const VERIFY_SCANNED: u16 = 143;
+    pub const SET_VERIFIED: u16 = 144;
+    pub const IS_VERIFIED: u16 = 145;
     pub const ALERTED: u16 = 150;
     pub const CLEAR_ALERT: u16 = 151;
     pub const RECOVER_FROM_RESTORE: u16 = 152;
@@ -612,6 +616,24 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             let a = Arguments::parse(input, 3)?;
             let epoch = u32::try_from(a.number(0)?).map_err(|_| Error::Input)?;
             out.number(client.confirm_history(epoch, &a.array(1)?, a.number(2)?)?)
+        }
+        op::VERIFICATION => {
+            // account of the contact
+            let a = Arguments::parse(input, 1)?;
+            out.bytes(&client.verification_code(a.bytes(0))?).bytes(client.verification_digits(a.bytes(0))?.as_bytes())
+        }
+        op::VERIFY_SCANNED => {
+            let a = Arguments::parse(input, 1)?;
+            let account_id = client.verify_scanned(a.bytes(0))?;
+            out.bytes(&account_id).number(client.device().generation())
+        }
+        op::SET_VERIFIED => {
+            let a = Arguments::parse(input, 2)?;
+            out.number(client.set_verified(a.bytes(0), a.flag(1)?)?)
+        }
+        op::IS_VERIFIED => {
+            let a = Arguments::parse(input, 1)?;
+            out.flag(client.is_verified(a.bytes(0))?)
         }
         op::ALERTED => {
             Arguments::parse(input, 0)?;
