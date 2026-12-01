@@ -53,4 +53,25 @@ fn main() {
         let mut recipients: Vec<_> = senders.iter_mut().map(|sender| Recipient { sender, device_id: &device, state: None, nonce: [9; 12] }).collect();
         message::packets(&object, message::KEPT, &[7; 32], &mut recipients).unwrap()
     });
+
+    // The write a message to 504 devices causes: 504 session records of 200 bytes, one batch.
+    let path = std::env::temp_dir().join(format!("ecpqai-timings-{}.db", std::process::id()));
+    let mut counter = 0u64;
+    let random: ecpqai_core::store::Random = Box::new(move |out: &mut [u8]| {
+        counter += 1;
+        out[..8].copy_from_slice(&counter.to_be_bytes());
+    });
+    let mut store = ecpqai_core::store::Store::open(&path, &[1; 32], 0, random).unwrap();
+    time("Store batch of 504 records", 20, || {
+        let mut batch = ecpqai_core::store::Batch::new();
+        for index in 0..504u32 {
+            batch.put(1, &index.to_be_bytes(), &[index as u8; 200]);
+        }
+        store.commit(batch).unwrap()
+    });
+    time("Store read of 504 records", 20, || (0..504u32).map(|index| store.get(1, &index.to_be_bytes()).unwrap().unwrap().len()).sum::<usize>());
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
 }

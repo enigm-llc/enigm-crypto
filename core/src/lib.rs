@@ -6,7 +6,8 @@
 //! independent JavaScript implementation (`tests/pq-vectors.mjs`). FrodoKEM is checked against the
 //! known answers of its reference package. Published keys and the session setup are checked
 //! for their encodings against the Python reference and end to end between two devices, and so
-//! are packets, the two sides of a session and messages to several devices.
+//! are packets, the two sides of a session, messages to several devices, the history
+//! keyring and the encrypted store.
 
 #![deny(unsafe_code)]
 
@@ -26,6 +27,7 @@ pub mod sending;
 pub mod session;
 pub mod setup;
 pub mod signature;
+pub mod store;
 
 /// Identifier of suite EC-PQAI-1.
 pub const SUITE: u16 = 0x0001;
@@ -42,6 +44,8 @@ pub enum Error {
     Waiting,
     /// The operation is not allowed in the current state of the session.
     State,
+    /// The database could not be read or written.
+    Storage,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
