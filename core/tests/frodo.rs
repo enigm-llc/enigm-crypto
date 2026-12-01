@@ -1,8 +1,9 @@
-//! FrodoKEM-1344-AES against the authors' known-answer file (first entries).
+//! FrodoKEM-1344-AES against the authors' known-answer file.
 
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use aes::Aes256;
 use ecpqai_core::{frodo, Error};
+use sha2::{Digest, Sha256};
 
 /// The AES-256 counter generator that the known-answer files draw their random bytes from.
 struct Drbg {
@@ -75,6 +76,28 @@ fn known_answers() {
         assert_eq!(secret.to_vec(), hex(field(entry, "ss")));
         assert_eq!(frodo::decapsulate(&private_key, &cipher_text).unwrap().to_vec(), secret.to_vec());
     }
+}
+
+/// All hundred entries of the authors' file. The file is 17 MB, so what is kept here is the
+/// SHA-256 of its seed, pk, sk, ct and ss fields in order; the seeds come, as in the file,
+/// from the generator started with the bytes 0 to 47.
+#[test]
+fn all_known_answers() {
+    let mut seeds = Drbg::new(&core::array::from_fn(|i| i as u8));
+    let mut digest = Sha256::new();
+    for _ in 0..100 {
+        let seed: [u8; 48] = seeds.bytes();
+        let mut drbg = Drbg::new(&seed);
+        let (public_key, private_key) = frodo::keypair(&drbg.bytes()).unwrap();
+        let (cipher_text, secret) = frodo::encapsulate(&public_key, &drbg.bytes()).unwrap();
+        assert_eq!(frodo::decapsulate(&private_key, &cipher_text).unwrap().to_vec(), secret.to_vec());
+        digest.update(seed);
+        digest.update(&public_key);
+        digest.update(&private_key);
+        digest.update(&cipher_text);
+        digest.update(&secret);
+    }
+    assert_eq!(digest.finalize().as_slice(), hex("4eeb1ca0f5f78f2f66c77be5678b281daa5276a5bf43a1bac2a1fbb1c03570e2"));
 }
 
 #[test]
