@@ -15,33 +15,47 @@
 
 pub mod api;
 pub mod checkpoint;
+#[cfg(feature = "messaging")]
 pub mod client;
 pub mod content;
+#[cfg(feature = "messaging")]
 pub mod device;
 pub mod devices;
 pub mod encoding;
+#[cfg(feature = "messaging")]
 pub mod envelope;
+#[cfg(feature = "messaging")]
 pub mod ffi;
 pub mod files;
+#[cfg(feature = "messaging")]
 pub mod frodo;
 pub mod history;
 pub mod kem;
 pub mod linking;
 pub mod keys;
+#[cfg(feature = "messaging")]
 pub mod message;
+#[cfg(feature = "messaging")]
 pub mod packet;
 pub mod padding;
 pub mod policy;
 pub mod primitives;
+#[cfg(feature = "messaging")]
 pub mod random;
+#[cfg(feature = "messaging")]
 pub mod receiving;
+#[cfg(feature = "messaging")]
 pub mod sending;
 pub mod root;
 pub mod session;
+#[cfg(feature = "messaging")]
 pub mod setup;
 pub mod signature;
+#[cfg(feature = "messaging")]
 pub mod store;
 pub mod transparency;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 
 /// Identifier of suite EC-PQAI-1.
 pub const SUITE: u16 = 0x0001;

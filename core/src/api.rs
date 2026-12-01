@@ -5,25 +5,33 @@
 //! Every argument and every result is a list of byte strings, each preceded by its length
 //! (`frame`). Numbers are eight bytes, big-endian; a flag is one byte; a list is a frame
 //! inside a field.
+//!
+//! Operations below 100 need no device and no store. They are also built without the
+//! `messaging` feature, for places that only verify.
 
+#[cfg(feature = "messaging")]
 use std::path::Path;
 
+#[cfg(feature = "messaging")]
 use zeroize::Zeroizing;
 
 use crate::checkpoint;
-use crate::client::{Action, Client, Notice, Published};
-use crate::device::{Delivery, Peer};
 use crate::devices::{verification_code, DeviceList};
 use crate::encoding::{frame, unframe};
-use crate::files;
-use crate::linking::{LinkCode, CODE_LIFETIME};
-use crate::message::Content;
 use crate::policy::{self, Policy};
-use crate::random;
 use crate::signature;
-use crate::store::Store;
-use crate::transparency::{AccountProof, Ancestor, Hash, MapProof};
 use crate::{Error, Result};
+#[cfg(feature = "messaging")]
+use crate::{
+    client::{Action, Client, Notice, Published},
+    device::{Delivery, Peer},
+    files,
+    linking::{LinkCode, CODE_LIFETIME},
+    message::Content,
+    random,
+    store::Store,
+    transparency::{AccountProof, Ancestor, Hash, MapProof},
+};
 
 pub mod op {
     pub const IDENTITY_KEY_ID: u16 = 1;
@@ -84,14 +92,17 @@ pub fn status(error: Error) -> u8 {
     }
 }
 
+#[cfg(feature = "messaging")]
 /// What a caller holds between calls.
 #[derive(Default)]
 pub struct Session {
     client: Option<Client>,
 }
 
+#[cfg_attr(not(feature = "messaging"), allow(dead_code))]
 struct Arguments<'a>(Vec<&'a [u8]>);
 
+#[cfg_attr(not(feature = "messaging"), allow(dead_code))]
 impl<'a> Arguments<'a> {
     fn parse(input: &'a [u8], count: usize) -> Result<Self> {
         let parts = unframe(input)?;
@@ -121,6 +132,7 @@ impl<'a> Arguments<'a> {
         }
     }
 
+    #[cfg(feature = "messaging")]
     fn peer(&self, index: usize) -> Result<Peer> {
         Ok(Peer { account_id: self.0[index].to_vec(), device_id: self.array(index + 1)? })
     }
@@ -139,6 +151,7 @@ impl<'a> Arguments<'a> {
 #[derive(Default)]
 struct Results(Vec<Vec<u8>>);
 
+#[cfg_attr(not(feature = "messaging"), allow(dead_code))]
 impl Results {
     fn bytes(mut self, value: &[u8]) -> Self {
         self.0.push(value.to_vec());
@@ -153,6 +166,7 @@ impl Results {
         self.bytes(&[u8::from(value)])
     }
 
+    #[cfg(feature = "messaging")]
     fn published(self, value: Option<&Published>) -> Self {
         match value {
             Some(published) => self.bytes(&published.encoded).bytes(&published.signature),
@@ -169,14 +183,17 @@ fn list(items: &[Vec<u8>]) -> Vec<u8> {
     frame(&items.iter().map(|item| &item[..]).collect::<Vec<_>>())
 }
 
+#[cfg(feature = "messaging")]
 fn peers(peers: &[Peer]) -> Vec<u8> {
     list(&peers.iter().map(|peer| frame(&[&peer.account_id, &peer.device_id])).collect::<Vec<_>>())
 }
 
+#[cfg(feature = "messaging")]
 fn packets(packets: &[(Peer, Vec<u8>)]) -> Vec<u8> {
     list(&packets.iter().map(|(peer, packet)| frame(&[&peer.account_id, &peer.device_id, packet])).collect::<Vec<_>>())
 }
 
+#[cfg(feature = "messaging")]
 fn actions(actions: &[Action]) -> Vec<u8> {
     list(
         &actions
@@ -190,6 +207,7 @@ fn actions(actions: &[Action]) -> Vec<u8> {
     )
 }
 
+#[cfg(feature = "messaging")]
 fn hashes(data: &[u8]) -> Result<Vec<Hash>> {
     if data.len() % 32 != 0 {
         return Err(Error::Input);
@@ -210,6 +228,7 @@ fn entries(items: Vec<&[u8]>) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         .collect()
 }
 
+#[cfg(feature = "messaging")]
 /// last event, map root, inclusion path, map value, left, right, ancestors.
 fn account_proof(data: &[u8]) -> Result<AccountProof> {
     let fields = Arguments::parse(data, 7)?;
@@ -225,10 +244,12 @@ fn roots(data: &[u8]) -> Result<Vec<Vec<u8>>> {
     Ok(unframe(data)?.into_iter().map(<[u8]>::to_vec).collect())
 }
 
+#[cfg(feature = "messaging")]
 fn text(bytes: &[u8]) -> Result<&str> {
     core::str::from_utf8(bytes).map_err(|_| Error::Input)
 }
 
+#[cfg(feature = "messaging")]
 fn open_store(arguments: &Arguments) -> Result<Store> {
     let key: [u8; 32] = arguments.array(1)?;
     if arguments.bytes(3).len() < 32 {
@@ -237,7 +258,8 @@ fn open_store(arguments: &Arguments) -> Result<Store> {
     Store::open(Path::new(text(arguments.bytes(0))?), &key, arguments.number(2)?, random::system(arguments.bytes(3)))
 }
 
-fn stateless(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
+/// The operations that need no device. `None` for any other operation.
+pub fn verify(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
     let run = || -> Result<Vec<u8>> {
         match operation {
             op::IDENTITY_KEY_ID => {
@@ -282,9 +304,10 @@ fn stateless(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
     matches!(operation, 1..=99).then(run)
 }
 
+#[cfg(feature = "messaging")]
 /// Runs one operation. An error leaves the session as it was.
 pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u8>> {
-    if let Some(result) = stateless(operation, input) {
+    if let Some(result) = verify(operation, input) {
         return result;
     }
     match operation {

@@ -8,3 +8,6 @@ coverage/
 
 # Built by scripts/build-ios-native.sh (release CI); never committed.
 ios/*.xcframework/
+
+# Built by scripts/build-wasm-core.sh; never committed.
+wasm/

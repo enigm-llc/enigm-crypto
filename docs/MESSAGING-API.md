@@ -152,6 +152,26 @@ FrodoKEM reference code are inside it and not visible to the application.
 Ship the dynamic library, so that the application's own SQLite is never
 mixed with the one in the core.
 
+### Verifying only
+
+Operations 1 to 6 need no device and no store. Built without the `messaging`
+feature, the core contains only them and compiles to WebAssembly:
+
+```sh
+npm run build:wasm-core        # wasm/ecpqai-verify.wasm
+```
+
+```ts
+import {Verifier, wasmBridge} from '@enigm/crypto/messaging';
+
+const verifier = new Verifier(await wasmBridge(bytesOfTheWasmFile));
+const list = await verifier.verifyDeviceList(entries);
+```
+
+This is what a browser or a server uses to check device lists, policies and
+checkpoints. It cannot hold a session; every other operation answers
+`input`.
+
 Tests of the TypeScript layer run the core as a separate process:
 
 ```sh

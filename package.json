@@ -57,6 +57,7 @@
       "require": "./dist-cjs/messaging/index.js",
       "default": "./dist/messaging/index.js"
     },
+    "./ecpqai-verify.wasm": "./wasm/ecpqai-verify.wasm",
     "./sdk": {
       "types": "./dist/sdk/index.d.ts",
       "react-native": "./dist-cjs/sdk/index.js",
@@ -89,6 +90,7 @@
     "docs/SECURITY-ASSESSMENT.md",
     "ios/EnigmCrypto.mm",
     "ios/EnigmCryptoNative.xcframework",
+    "wasm/ecpqai-verify.wasm",
     "ios/Ecpqai.mm",
     "ios/EcpqaiCore.xcframework",
     "cpp",
@@ -117,6 +119,9 @@
     "test:package": "npm run build && node scripts/verify-package-consumers.mjs",
     "release:check": "node scripts/verify-release.mjs && npm run build && node scripts/verify-public-package.mjs",
     "build:ios-native": "bash scripts/build-ios-native.sh",
+    "build:ios-core": "bash scripts/build-ios-core.sh",
+    "build:wasm-core": "bash scripts/build-wasm-core.sh",
+    "test:core": "cargo test --manifest-path core/Cargo.toml --release --locked",
     "test:native": "mkdir -p native/target && node --import tsx native/vectors/generate.ts > native/target/vectors.json && cargo +1.99.0 test --manifest-path native/Cargo.toml --release --locked"
   },
   "engines": {

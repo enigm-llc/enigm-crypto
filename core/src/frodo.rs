@@ -23,6 +23,8 @@ pub const SHARED_SECRET: usize = 32;
 pub const KEYGEN_RANDOMNESS: usize = 112;
 pub const ENCAPSULATION_RANDOMNESS: usize = 96;
 
+const _: () = assert!(PUBLIC_KEY == crate::keys::FRODO_PUBLIC_KEY && KEYGEN_RANDOMNESS == crate::keys::FRODO_KEYGEN_RANDOMNESS);
+
 extern "C" {
     fn crypto_kem_keypair_Frodo1344(pk: *mut c_uchar, sk: *mut c_uchar) -> c_int;
     fn crypto_kem_enc_Frodo1344(ct: *mut c_uchar, ss: *mut c_uchar, pk: *const c_uchar) -> c_int;

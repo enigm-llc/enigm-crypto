@@ -7,6 +7,12 @@ publish = false
 license = "Apache-2.0"
 description = "EC-PQAI version 1 core."
 
+[features]
+default = ["messaging"]
+# Sessions, messages, the store and FrodoKEM. Without it the crate only verifies: signatures,
+# device lists, policies, checkpoints and proofs. That part builds for WebAssembly.
+messaging = ["dep:rusqlite", "dep:getrandom"]
+
 [lib]
 # staticlib and cdylib for the applications, rlib for the tests.
 crate-type = ["rlib", "staticlib", "cdylib"]
@@ -21,12 +27,12 @@ subtle = { version = "=2.6.1", default-features = false }
 ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] }
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 enigm-crypto-native = { path = "../native" }
-rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"], optional = true }
 slh-dsa = { version = "=0.2.0-rc.5", default-features = false, features = ["alloc"] }
 # slh-dsa needs these features of its own dependencies and does not ask for them.
 pkcs8 = { version = "0.11", default-features = false, features = ["alloc"] }
 der = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
-getrandom = { version = "=0.4.3", default-features = false }
+getrandom = { version = "=0.4.3", default-features = false, optional = true }
 
 [build-dependencies]
 cc = "1"

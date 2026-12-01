@@ -3,7 +3,11 @@
 use zeroize::Zeroizing;
 
 use crate::encoding::{frame, hash32, label, vec, Reader};
-use crate::{frodo, kem, signature, Error, Result, SUITE};
+use crate::{kem, signature, Error, Result, SUITE};
+
+/// Sizes of FrodoKEM-1344, repeated here so that keys can be decoded without its code.
+pub const FRODO_PUBLIC_KEY: usize = 21520;
+pub const FRODO_KEYGEN_RANDOMNESS: usize = 112;
 
 pub const ACCOUNT_ID_MIN: usize = 16;
 pub const ACCOUNT_ID_MAX: usize = 64;
@@ -127,7 +131,7 @@ pub struct SetupKey {
 impl SetupKey {
     pub fn encode(&self) -> Result<Vec<u8>> {
         self.owner.check(SETUP_KEY_LIFETIME)?;
-        if self.ml_kem.len() != kem::ML_KEM_PUBLIC_KEY || self.frodo.len() != frodo::PUBLIC_KEY {
+        if self.ml_kem.len() != kem::ML_KEM_PUBLIC_KEY || self.frodo.len() != FRODO_PUBLIC_KEY {
             return Err(Error::Input);
         }
         let mut out = Vec::with_capacity(23300);
@@ -144,7 +148,7 @@ impl SetupKey {
             owner: Owner::decode(&mut reader, SETUP_KEY_LIFETIME)?,
             x25519: reader.array()?,
             ml_kem: reader.bytes(kem::ML_KEM_PUBLIC_KEY)?.to_vec(),
-            frodo: reader.bytes(frodo::PUBLIC_KEY)?.to_vec(),
+            frodo: reader.bytes(FRODO_PUBLIC_KEY)?.to_vec(),
         };
         reader.finish()?;
         Ok(key)
@@ -180,12 +184,13 @@ impl ReceivePrivateKey {
 pub struct SetupPrivateKey {
     pub x25519: Zeroizing<[u8; kem::X25519_KEY]>,
     pub ml_kem: Zeroizing<[u8; kem::ML_KEM_SEED]>,
-    pub frodo: Zeroizing<[u8; frodo::KEYGEN_RANDOMNESS]>,
+    pub frodo: Zeroizing<[u8; FRODO_KEYGEN_RANDOMNESS]>,
 }
 
+#[cfg(feature = "messaging")]
 impl SetupPrivateKey {
     pub fn public(&self, owner: Owner) -> Result<SetupKey> {
-        let (frodo, _) = frodo::keypair(&self.frodo)?;
+        let (frodo, _) = crate::frodo::keypair(&self.frodo)?;
         Ok(SetupKey { owner, x25519: kem::x25519_public_key(&self.x25519)?, ml_kem: kem::ml_kem_public_key(&self.ml_kem), frodo })
     }
 }

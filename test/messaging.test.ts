@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
-  EcPqaiError, MessagingClient, frame, unframe, type AccountProof, type Bridge, type Bytes,
+  EcPqaiError, MessagingClient, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
   type Created, type Peer, type Published, type Sent,
 } from '../src/messaging/index.ts';
 import {chunks, number, toFlag, toNumber, utf8} from '../src/messaging/wire.ts';
@@ -318,5 +318,51 @@ test('the native bridge maps results and statuses, and refuses to work without t
     await assert.rejects(bridge.call(1, new Uint8Array()), {status: 'state'});
   } finally {
     delete host.__ecpqai;
+  }
+});
+
+// The verifying part as WebAssembly. Build it with
+//   cargo build --release --no-default-features --lib --target wasm32-unknown-unknown --manifest-path core/Cargo.toml
+const WASM = join(import.meta.dirname, '..', 'core', 'target', 'wasm32-unknown-unknown', 'release', 'ecpqai_core.wasm');
+const skipWasm = existsSync(WASM) && existsSync(BINARY) ? false : 'the WebAssembly core is not built';
+
+test('the WebAssembly core verifies what the native core produced', {skip: skipWasm}, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ecpqai-ts-wasm-'));
+  const service = new Service();
+  await service.start();
+  const alice = await createUser(directory, 1, service);
+  try {
+    const verifier = new Verifier(await wasmBridge(readFileSync(WASM)));
+    const identity = (await alice.client.state()).identityPublicKey;
+
+    // Signatures made by the device.
+    assert.equal(await verifier.verifySignature(identity, 'setup key', alice.setupKey.encoded, alice.setupKey.signature), true);
+    assert.equal(await verifier.verifySignature(identity, 'receive key', alice.setupKey.encoded, alice.setupKey.signature), false);
+    assert.deepEqual(await verifier.identityKeyId(identity), await alice.client.identityKeyId(identity));
+
+    // The device list, the same from both cores.
+    const list = await verifier.verifyDeviceList(alice.entries);
+    assert.deepEqual(list, await alice.client.verifyDeviceList(alice.entries));
+    assert.deepEqual(list.devices[0]!.identityPublicKey, identity);
+    const forged = [{encoded: alice.entries[0]!.encoded, signature: alice.setupKey.signature}];
+    await assert.rejects(verifier.verifyDeviceList(forged), {status: 'rejected'});
+
+    // The policy, with its three kinds of root signature, and a checkpoint with a quorum.
+    const policy = await verifier.acceptPolicy(service.policy, service.roots, 0, NOW);
+    assert.equal(policy.serial, 1);
+    await assert.rejects(verifier.acceptPolicy(service.policy, service.roots, 2, NOW), {status: 'rejected'});
+    await assert.rejects(verifier.acceptPolicy(service.policy, [...service.roots].reverse(), 0, NOW), {status: 'rejected'});
+    const {note, size} = await service.note(NOW);
+    const checkpoint = await verifier.verifyCheckpoint(note, policy.encoded, NOW);
+    assert.equal(checkpoint.size, size);
+    assert.equal(checkpoint.origin, 'keys.example/v1');
+    await assert.rejects(verifier.verifyCheckpoint(note, policy.encoded, NOW + 2 * DAY), {status: 'rejected'});
+
+    // Anything that needs a device is refused.
+    const client = new MessagingClient(await wasmBridge(readFileSync(WASM)));
+    await assert.rejects(client.state(), {status: 'input'});
+  } finally {
+    for (const bridge of [service.bridge, alice.bridge]) bridge.close();
+    rmSync(directory, {recursive: true, force: true});
   }
 });

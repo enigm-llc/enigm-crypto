@@ -1,6 +1,10 @@
 //! Builds the FrodoKEM reference implementation kept in `vendor/frodokem`.
 
 fn main() {
+    // The reference code is only needed with sessions.
+    if std::env::var_os("CARGO_FEATURE_MESSAGING").is_none() {
+        return;
+    }
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("x86_64") => "_AMD64_",
         Ok("x86") => "_X86_",
