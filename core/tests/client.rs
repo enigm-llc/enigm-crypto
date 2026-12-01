@@ -59,6 +59,7 @@ struct Authority {
     log_public_key: Vec<u8>,
     policy: Vec<u8>,
     retired: Vec<u8>,
+    newer_version: Vec<u8>,
 }
 
 fn witness_seed(index: u8) -> [u8; 32] {
@@ -92,7 +93,9 @@ fn authority() -> &'static Authority {
         };
         // A later policy that retires the only suite for writing.
         let retired = Policy { serial: 2, write_suites: vec![2], read_suites: vec![1, 2], ..current.clone() };
-        Authority { policy: sign(&current), retired: sign(&retired), roots, log, log_public_key }
+        // A policy that requires a later version of the protocol than this build speaks.
+        let newer_version = Policy { serial: 3, min_protocol_version: 2, ..current.clone() };
+        Authority { policy: sign(&current), retired: sign(&retired), newer_version: sign(&newer_version), roots, log, log_public_key }
     })
 }
 
@@ -674,4 +677,38 @@ fn a_fraudulent_new_era_is_undone_by_a_device_of_the_old_one() {
     assert_eq!(alice.client.recipients(&accounts).unwrap(), vec![bob.peer()]);
     // The rejected era cannot be presented again.
     assert!(alice.client.accept_list(&bob.account_id, &thief_entries, None).is_err());
+}
+
+#[test]
+fn deleted_messages_advance_the_session_and_old_records_are_cleared() {
+    let directory = Directory::new("deleted");
+    let (mut alice, mut bob, _log) = connected(&directory);
+    let accounts = [bob.account_id.clone()];
+    let first = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"1"), NOW).unwrap();
+    deliver(&mut bob, &alice, &first, NOW).unwrap();
+    alice.client.device().accepted(&bob.peer(), 0).unwrap();
+
+    // The second message is deleted at the service before Bob fetches it. Bob still gets
+    // the packet, marked as deleted, and opens it so that the third one finds its place.
+    let second = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"2"), NOW).unwrap();
+    let third = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"3"), NOW).unwrap();
+    bob.client.receive_deleted(&alice.peer(), &second.object.content_hash, &second.packets[0].1, NOW).unwrap();
+    assert_eq!(bob.client.device().read(&second.object.bytes, &CONVERSATION, &message_id(&second.object.bytes), &alice.peer()).err(), Some(Error::State));
+    deliver(&mut bob, &alice, &third, NOW).unwrap();
+    assert_eq!(read(&mut bob, &alice, &third), b"3");
+    // The packet of a deleted message cannot be used twice, nor with another hash.
+    assert_eq!(bob.client.receive_deleted(&alice.peer(), &second.object.content_hash, &second.packets[0].1, NOW).err(), Some(Error::Rejected));
+
+    // A policy that asks for a later protocol version stops this build from writing; what
+    // it has received stays readable.
+    alice.client.accept_policy(&authority().newer_version, &authority().roots, NOW).unwrap();
+    assert_eq!(alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"4"), NOW).err(), Some(Error::State));
+
+    // Much later, with every key renewed and the old ones deleted, the record of the setup
+    // Bob accepted is cleared; the setup itself can no longer be opened either.
+    let later = NOW + 200 * DAY;
+    bob.client.maintenance(later, true).unwrap();
+    bob.client.maintenance(later + DAY, true).unwrap();
+    let delivery = Delivery { from: &alice.peer(), conversation_id: &CONVERSATION, message_id: &[9; 16], content_hash: &first.object.content_hash, packet: &first.packets[0].1 };
+    assert!(bob.client.receive(&delivery, true, later + DAY).is_err());
 }

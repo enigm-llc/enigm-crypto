@@ -31,6 +31,8 @@ const WAITING: u8 = 7;
 pub const RECEIVING_SESSIONS: usize = 4;
 pub const WAITING_PACKETS: usize = 64;
 pub const WAITING_LIFETIME: u64 = 7 * 24 * 60 * 60 * 1000;
+/// An older receiving session is kept this long after a newer setup was accepted.
+pub const REPLACED_SESSION_LIFETIME: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Steps a device takes for one outgoing message, oldest epochs first (section 7.4).
 pub const STEPS_PER_MESSAGE: usize = 16;
 
@@ -418,7 +420,9 @@ impl Device {
         let mut sessions = Sessions::decode(self.store.get(RECEIVERS_OF, &peer.name())?.as_deref().map(|record| &record[..]))?;
         let mut batch = Batch::new();
         sessions.0.push((accepted.sid, now));
-        while sessions.0.len() > RECEIVING_SESSIONS {
+        // A session goes when four newer ones exist, or seven days after the setup that
+        // replaced it was accepted (section 7.8).
+        while sessions.0.len() > 1 && (sessions.0.len() > RECEIVING_SESSIONS || now.saturating_sub(sessions.0[1].1) >= REPLACED_SESSION_LIFETIME) {
             let (sid, _) = sessions.0.remove(0);
             batch.delete(RECEIVER, &peer.session(&sid));
             batch.delete(WAITING, &peer.session(&sid));
@@ -463,6 +467,35 @@ impl Device {
         let capsule = self.remember(&mut batch, &outline, delivery.from, &content_key.key, delivery.content_hash)?;
         let generation = self.store.commit(batch)?;
         Ok(Incoming { content_key, capsule, new: true, generation })
+    }
+
+    /// A packet of a message that was deleted before this device received it
+    /// (section 8.5). The session moves forward; the key is discarded and nothing is kept.
+    pub fn receive_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], keys: &dyn PrivateKeys, now: u64) -> Result<u64> {
+        let packet = Packet::decode(packet)?;
+        let session = from.session(&packet.sid);
+        let record = self.store.get(RECEIVER, &session)?.ok_or(Error::Waiting)?;
+        let mut receiver = Receiver::decode(&record)?;
+        message::receive_key(&mut receiver, &packet, content_hash, &self.device_id, keys, now)?;
+        let mut batch = Batch::new();
+        batch.put(RECEIVER, &session, &receiver.encode());
+        self.store.commit(batch)
+    }
+
+    /// Erases records of accepted setups made before `time`. The caller passes the moment
+    /// since which every private key it still holds was created: older setups used keys
+    /// that are gone and cannot be accepted again.
+    pub fn forget_setups_before(&mut self, time: u64) -> Result<u64> {
+        let mut batch = Batch::new();
+        for (transcript, record) in self.store.list(ACCEPTED_SETUP)? {
+            if record[..].try_into().ok().map(u64::from_be_bytes).is_some_and(|accepted| accepted < time) {
+                batch.delete(ACCEPTED_SETUP, &transcript);
+            }
+        }
+        if batch.is_empty() {
+            return Ok(self.store.generation());
+        }
+        self.store.commit(batch)
     }
 
     fn wait(&mut self, session: &[u8], delivery: &Delivery, now: u64) -> Result<Incoming> {

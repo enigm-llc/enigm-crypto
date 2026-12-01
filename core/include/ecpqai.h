@@ -62,6 +62,7 @@ typedef struct ecpqai_session ecpqai_session;
 #define ECPQAI_OP_READ_HISTORY 124
 #define ECPQAI_OP_LATE_CAPSULE 125
 #define ECPQAI_OP_FORGET 126
+#define ECPQAI_OP_RECEIVE_DELETED 127
 #define ECPQAI_OP_LINK_CODE 130
 #define ECPQAI_OP_LINK_OFFER 131
 #define ECPQAI_OP_LINK_ACCEPT 132

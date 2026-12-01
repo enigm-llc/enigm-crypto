@@ -328,6 +328,11 @@ export class MessagingClient extends Verifier {
     return toNumber(at(await this.run(Op.forget, [conversationId, messageId, ...peerFields(from)]), 0));
   }
 
+  /** A packet whose message was deleted before it arrived: the session advances and nothing is kept. */
+  async receiveDeleted(from: Peer, contentHash: Bytes, packet: Bytes, now: number): Promise<number> {
+    return toNumber(at(await this.run(Op.receiveDeleted, [...peerFields(from), contentHash, packet, number(now)]), 0));
+  }
+
   /** On the new device: the code to show. Its secret stays in the core, for one offer and ten minutes. */
   async linkCode(now: number): Promise<Bytes> {
     return at(await this.run(Op.linkCode, [number(now)]), 0);

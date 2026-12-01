@@ -49,6 +49,9 @@ pub const HISTORY_ROTATION: u64 = 7 * DAY;
 pub const UNKNOWN_SETUPS_PER_HOUR: usize = 20;
 /// Suites this build writes with. Nothing received can add to them.
 pub const FLOOR: &[u16] = &[SUITE];
+/// Version of the protocol this build speaks. A policy that requires a later one stops it
+/// from writing until it is updated.
+pub const PROTOCOL_VERSION: u8 = 1;
 
 /// Something signed by this device, ready to give to the service.
 #[derive(Debug, Clone)]
@@ -311,6 +314,14 @@ impl Client {
         if !batch.is_empty() {
             self.device.write(batch)?;
         }
+        if queue_empty {
+            // Setups accepted before every key still held existed can no longer be replayed.
+            let held = self.own_keys()?;
+            let oldest = held.setup.iter().map(|(key, _)| key.owner.not_before).chain(held.receive.iter().map(|(key, _)| key.owner.not_before)).min();
+            if let Some(oldest) = oldest {
+                self.device.forget_setups_before(oldest)?;
+            }
+        }
         out.rotate_history = self.device.history().is_ok() && self.history_rotation_due(now)?;
         out.policy_expired = self.policy()?.is_none_or(|policy| now > policy.expires);
         Ok(out)
@@ -338,7 +349,7 @@ impl Client {
     /// The policy, if it lets this client write with a suite it implements.
     fn writing_policy(&self) -> Result<Policy> {
         let policy = self.policy()?.ok_or(Error::State)?;
-        if policy.write_suites_for(FLOOR).is_empty() {
+        if policy.write_suites_for(FLOOR).is_empty() || policy.min_protocol_version > PROTOCOL_VERSION {
             return Err(Error::State);
         }
         Ok(policy)
@@ -884,6 +895,16 @@ impl Client {
             self.check_state(delivery.from, &state, &mut actions)?;
         }
         Ok(Inbound { incoming, actions })
+    }
+
+    /// A packet whose message was deleted before it arrived (section 8.5): the session
+    /// advances and nothing is kept.
+    pub fn receive_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], now: u64) -> Result<u64> {
+        if self.listed(&from.account_id)?.is_some_and(|listed| listed.list.removed.contains(&from.device_id)) {
+            return Err(Error::Rejected);
+        }
+        let keys = self.own_keys()?;
+        self.device.receive_deleted(from, content_hash, packet, &keys, now)
     }
 
     /// Tries the packets kept for a session again.

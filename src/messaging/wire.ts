@@ -131,6 +131,7 @@ export const Op = {
   readHistory: 124,
   lateCapsule: 125,
   forget: 126,
+  receiveDeleted: 127,
   linkCode: 130,
   linkOffer: 131,
   linkAccept: 132,

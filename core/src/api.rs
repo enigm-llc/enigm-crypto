@@ -60,6 +60,7 @@ pub mod op {
     pub const READ_HISTORY: u16 = 124;
     pub const LATE_CAPSULE: u16 = 125;
     pub const FORGET: u16 = 126;
+    pub const RECEIVE_DELETED: u16 = 127;
     pub const LINK_CODE: u16 = 130;
     pub const LINK_OFFER: u16 = 131;
     pub const LINK_ACCEPT: u16 = 132;
@@ -475,6 +476,11 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
         op::FORGET => {
             let a = Arguments::parse(input, 4)?;
             out.number(client.device().forget(a.bytes(0), &a.array(1)?, &a.peer(2)?)?)
+        }
+        op::RECEIVE_DELETED => {
+            // account, device, content hash, packet, time
+            let a = Arguments::parse(input, 5)?;
+            out.number(client.receive_deleted(&a.peer(0)?, &a.array(2)?, a.bytes(3), a.number(4)?)?)
         }
         op::LINK_CODE => {
             let a = Arguments::parse(input, 1)?;
