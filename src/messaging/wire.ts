@@ -4,6 +4,8 @@
  * big-endian; a flag is one byte.
  */
 
+import {decodeUtf8, encodeUtf8} from '../core/utf8.js';
+
 export type Bytes = Uint8Array;
 
 const EMPTY = new Uint8Array(0);
@@ -90,15 +92,13 @@ export function concat(parts: readonly Bytes[]): Bytes {
   return out;
 }
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', {fatal: true});
-
+// React Native's engine cannot decode text, so the library's own strict UTF-8 is used.
 export function utf8(text: string): Bytes {
-  return encoder.encode(text);
+  return encodeUtf8(text);
 }
 
 export function fromUtf8(bytes: Bytes): string {
-  return decoder.decode(bytes);
+  return decodeUtf8(bytes);
 }
 
 /** Operation numbers of the core. */

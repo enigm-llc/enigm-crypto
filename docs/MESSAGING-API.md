@@ -193,6 +193,7 @@ interface directly has to do the same.
 ```sh
 npm run check:constant-time    # Clang, x86-64 and ARM64, every optimisation level
 npm run test:jsi-binding       # macOS: the binding in Hermes, with sanitizers
+npm run build:android-core     # Android libraries, needs ANDROID_NDK_HOME
 ```
 
 ### Without a device

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {createHash, createPrivateKey, createPublicKey, sign as signEd25519} from 'node:crypto';
-import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
@@ -574,5 +574,14 @@ test('a service built only with the library is accepted by clients', {skip: skip
   } finally {
     for (const bridge of bridges) bridge.close();
     rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('the messaging layer uses nothing Hermes lacks', () => {
+  // React Native's engine has no TextDecoder, Buffer or Node modules.
+  const directory = join(import.meta.dirname, '..', 'src', 'messaging');
+  for (const file of readdirSync(directory)) {
+    const source = readFileSync(join(directory, file), 'utf8');
+    assert.doesNotMatch(source, /\bTextDecoder\b|\bTextEncoder\b|\bBuffer\b|from 'node:/, file);
   }
 });

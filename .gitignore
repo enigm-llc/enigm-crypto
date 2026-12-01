@@ -11,3 +11,8 @@ ios/*.xcframework/
 
 # Built by scripts/build-wasm-core.sh; never committed.
 wasm/
+
+# Built by scripts/build-android-core.sh; never committed.
+android/src/main/jniLibs/
+android/build/
+android/.cxx/
