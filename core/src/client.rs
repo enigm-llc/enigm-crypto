@@ -14,7 +14,8 @@ use crate::encoding::{vec, Reader};
 use crate::history::Keyring;
 use crate::keys::{Owner, ReceiveKey, ReceivePrivateKey, SetupKey, SetupPrivateKey, DEVICE_ID, RECEIVE_KEY_LIFETIME, SETUP_KEY_LIFETIME};
 use crate::message::Content;
-use crate::packet::{Packet, State};
+use crate::linking::{self, Control};
+use crate::packet::{Packet, State, PAYLOAD_CONTROL, PAYLOAD_HISTORY_KEY, PAYLOAD_NONE};
 use crate::policy::{self, Policy};
 use crate::receiving::PrivateKeys;
 use crate::setup::{self, Claims, Own, Randomness};
@@ -34,6 +35,9 @@ const ALERT: u8 = 40;
 const UNKNOWN_SETUPS: u8 = 41;
 const IGNORED: u8 = 42;
 const DEEP_STEP: u8 = 43;
+const LINKED: u8 = 44;
+const ASKED: u8 = 45;
+const HISTORY_ROTATED: u8 = 46;
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const HOUR: u64 = 60 * 60 * 1000;
@@ -61,6 +65,31 @@ pub enum Action {
     /// Someone is shown a device list that differs from the one this device holds. Sending
     /// stops until the user has resolved it.
     Alert(Vec<u8>),
+}
+
+/// What a packet that belongs to no message brought.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// Only a step or a state section.
+    Nothing,
+    /// The peer cannot use the session; it has been dropped and a new one is needed.
+    SessionDropped,
+    /// An active device offers to add this one. Show the digits with `link_digits`.
+    LinkOffer,
+    /// The new device accepted the offer whose setup had this transcript.
+    LinkAccept([u8; 64]),
+    /// A history key arrived. It takes effect when the service confirms the rotation, or at
+    /// once for a device that has just been added.
+    HistoryKey,
+}
+
+/// A rotation of the history key, ready to send (section 10.3).
+pub struct HistoryRotation {
+    /// One packet for each other device of the account.
+    pub packets: Vec<(Peer, Vec<u8>)>,
+    pub new_epoch: u32,
+    pub check: [u8; 32],
+    pub link: Vec<u8>,
 }
 
 pub struct Inbound {
@@ -158,6 +187,9 @@ impl Client {
         client.device.write(batch)?;
         let history: [u8; 32] = client.device.random();
         client.device.set_history(&Keyring::new(account_id, 1, Zeroizing::new(history)))?;
+        let mut batch = Batch::new();
+        batch.put(HISTORY_ROTATED, b"", &now.to_be_bytes());
+        client.device.write(batch)?;
         let maintenance = client.maintenance(now, false)?;
         Ok((client, Published { encoded, signature: signed }, maintenance))
     }
@@ -274,6 +306,7 @@ impl Client {
         if !batch.is_empty() {
             self.device.write(batch)?;
         }
+        out.rotate_history = self.device.history().is_ok() && self.history_rotation_due(now)?;
         out.policy_expired = self.policy()?.is_none_or(|policy| now > policy.expires);
         Ok(out)
     }
@@ -771,7 +804,15 @@ impl Client {
     pub fn accept_linking_setup(&mut self, from: &Peer, packet: &[u8], psk: &[u8], now: u64) -> Result<[u8; 64]> {
         let parsed = Packet::decode(packet)?;
         let (header, sealed) = parsed.setup.ok_or(Error::Input)?;
-        self.accept_setup(from, (header, sealed), psk, true, now, &mut Vec::new())
+        if psk.is_empty() {
+            return Err(Error::Input);
+        }
+        let transcript = self.accept_setup(from, (header, sealed), psk, true, now, &mut Vec::new())?;
+        // Only a session made with the secret of a link code may carry a whole history key.
+        let mut batch = Batch::new();
+        batch.put(LINKED, &Self::name(from), &parsed.sid);
+        self.device.write(batch)?;
+        Ok(transcript)
     }
 
     /// Processes the packet of a message. `known_account` says whether the user has a
@@ -779,7 +820,9 @@ impl Client {
     pub fn receive(&mut self, delivery: &Delivery, known_account: bool, now: u64) -> Result<Inbound> {
         let mut actions = Vec::new();
         let parsed = Packet::decode(delivery.packet)?;
-        if let Some((header, sealed)) = parsed.setup {
+        // The setup travels with every packet until the service has accepted one; it is
+        // processed once.
+        if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(delivery.from, &parsed.sid).unwrap_or(false)) {
             match self.accept_setup(delivery.from, (header, sealed), b"", known_account, now, &mut actions) {
                 // A setup seen before is refused; the packet may still be new.
                 Ok(_) | Err(Error::Rejected) => {}
@@ -804,6 +847,238 @@ impl Client {
     pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
         let keys = self.own_keys()?;
         self.device.retry(from, sid, &keys, now)
+    }
+
+    fn name(peer: &Peer) -> Vec<u8> {
+        crate::encoding::frame(&[&peer.account_id, &peer.device_id])
+    }
+
+    /// A packet that the service delivered on its own: a step, a control payload or a
+    /// history key.
+    pub fn receive_detached(&mut self, from: &Peer, packet: &[u8], now: u64) -> Result<(Notice, Vec<Action>)> {
+        let mut actions = Vec::new();
+        let parsed = Packet::decode(packet)?;
+        if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(from, &parsed.sid).unwrap_or(false)) {
+            match self.accept_setup(from, (header, sealed), b"", true, now, &mut actions) {
+                Ok(_) | Err(Error::Rejected) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if self.listed(&from.account_id)?.is_some_and(|listed| listed.list.removed.contains(&from.device_id)) {
+            return Err(Error::Rejected);
+        }
+        let keys = self.own_keys()?;
+        let (received, _) = self.device.receive_detached(from, packet, &keys, now)?;
+        if let Some(state) = &received.state {
+            self.check_state(from, state, &mut actions)?;
+        }
+        let notice = match received.payload_type {
+            PAYLOAD_NONE if received.data.is_empty() => Notice::Nothing,
+            PAYLOAD_CONTROL => match Control::decode(&received.data)? {
+                Control::ReplaceSession { .. } => {
+                    // The sending session is of no use to the peer any more.
+                    let mut batch = Batch::new();
+                    batch.delete(STATE_SENT, &Self::name(from));
+                    self.device.write(batch)?;
+                    self.device.drop_sender(from)?;
+                    Notice::SessionDropped
+                }
+                Control::LinkOffer => Notice::LinkOffer,
+                Control::LinkAccept { offer_transcript } => Notice::LinkAccept(offer_transcript),
+            },
+            PAYLOAD_HISTORY_KEY => {
+                // History keys travel only between devices of one account.
+                if from.account_id != self.device.account_id() || self.listed(&from.account_id)?.is_none_or(|listed| listed.list.member(&from.device_id).is_none()) {
+                    return Err(Error::Rejected);
+                }
+                match received.data.first() {
+                    Some(1) => {
+                        let mut keyring = self.device.history()?;
+                        keyring.accept_transfer(&received.data)?;
+                        self.device.set_history(&keyring)?;
+                    }
+                    Some(2) => {
+                        let linked = self.device.record(LINKED, &Self::name(from))?.is_some_and(|sid| sid[..] == parsed.sid);
+                        if !linked || self.device.history().is_ok() {
+                            return Err(Error::Rejected);
+                        }
+                        let keyring = Keyring::from_device_transfer(self.device.account_id(), &received.data)?;
+                        self.device.set_history(&keyring)?;
+                    }
+                    _ => return Err(Error::Rejected),
+                }
+                Notice::HistoryKey
+            }
+            _ => return Err(Error::Rejected),
+        };
+        Ok((notice, actions))
+    }
+
+    /// Asks a peer for a new session, because the one it uses cannot be processed here
+    /// (section 7.8). At most once an hour per peer; returns `None` when it is too soon.
+    pub fn ask_for_session(&mut self, peer: &Peer, sid: [u8; 16], now: u64) -> Result<Option<Vec<u8>>> {
+        let name = Self::name(peer);
+        let last = self.device.record(ASKED, &name)?.and_then(|record| record[..].try_into().ok().map(u64::from_be_bytes));
+        if last.is_some_and(|last| now.saturating_sub(last) < HOUR) {
+            return Ok(None);
+        }
+        let (packet, _) = self.device.send_detached(peer, PAYLOAD_CONTROL, &Control::ReplaceSession { sid }.encode(), None)?;
+        let mut batch = Batch::new();
+        batch.put(ASKED, &name, &now.to_be_bytes());
+        self.device.write(batch)?;
+        Ok(Some(packet))
+    }
+
+    // Linking (section 11.1)
+
+    /// On the active device, after scanning the code of the new device and checking its
+    /// pending registration: creates the session with the secret and makes the offer.
+    /// Returns the packet for the new device and the transcript of the offer.
+    pub fn link_offer(&mut self, code: &linking::LinkCode, identity_public_key: &[u8], setup_key: (&[u8], &[u8]), now: u64) -> Result<(Vec<u8>, [u8; 64])> {
+        if code.account_id != self.device.account_id() || signature::identity_key_id(identity_public_key)? != code.identity_key_id {
+            return Err(Error::Rejected);
+        }
+        // The published key of the pending device verifies under the scanned identity.
+        let key = SetupKey::decode(setup_key.0)?;
+        if !key.verify(identity_public_key, setup_key.1) || !key.owner.belongs_to(&code.account_id, &code.device_id) || !key.owner.valid_at(now) {
+            return Err(Error::Rejected);
+        }
+        let peer = Peer { account_id: code.account_id.clone(), device_id: code.device_id };
+        let policy = self.writing_policy()?;
+        if !policy.allows_new_sessions(now) {
+            return Err(Error::State);
+        }
+        let own = self.listed(self.device.account_id())?.ok_or(Error::State)?;
+        let (identity, public_key) = self.identity()?;
+        let claims = Claims {
+            sender_account_id: self.device.account_id().to_vec(),
+            sender_device_id: *self.device.device_id(),
+            sender_era: own.list.era,
+            sender_seq: own.list.seq,
+            sender_head: head32(&own.list.head),
+            recipient_era: own.list.era,
+            recipient_seq: own.list.seq,
+            recipient_head: head32(&own.list.head),
+        };
+        let recipient = setup::Device { account_id: &peer.account_id, device_id: &peer.device_id, identity_key_id: &code.identity_key_id };
+        let randomness = Randomness { ephemeral: Zeroizing::new(self.device.random()), ml_kem: Zeroizing::new(self.device.random()), frodo: Zeroizing::new(self.device.random()), nonce: self.device.random(), signature: Zeroizing::new(self.device.random()) };
+        let sent = setup::send(&identity, &public_key, &claims, &recipient, &key, None, now, &code.secret[..], &randomness)?;
+        let transcript = sent.transcript;
+        self.device.add_session(&peer, sent, [0u8; 32], now)?;
+        let (packet, _) = self.device.send_detached(&peer, PAYLOAD_CONTROL, &Control::LinkOffer.encode(), None)?;
+        Ok((packet, transcript))
+    }
+
+    /// On the new device: accepts the offer made with the secret it showed, and answers on
+    /// a session of its own. `entries` is the account's device list as the service gives
+    /// it, and the keys are those of the offering device. Returns the packet with the
+    /// answer and the six digits to show.
+    pub fn link_accept(&mut self, from: &Peer, offer: &[u8], secret: &[u8; 32], entries: &[(Vec<u8>, Vec<u8>)], setup_key: (&[u8], &[u8]), now: u64) -> Result<(Vec<u8>, u32)> {
+        if from.account_id != self.device.account_id() || self.listed(self.device.account_id())?.is_some() {
+            return Err(Error::State);
+        }
+        // The list is taken on trust for the moment: the offer below can only come from
+        // someone who saw the code, and the digits tie it to the device in the user's hand.
+        self.accept_list(&from.account_id.clone(), entries, None)?;
+        let result = (|| {
+            let offer_transcript = self.accept_linking_setup(from, offer, secret, now)?;
+            let keys = self.own_keys()?;
+            let (received, _) = self.device.receive_detached(from, offer, &keys, now)?;
+            if received.payload_type != PAYLOAD_CONTROL || Control::decode(&received.data)? != Control::LinkOffer {
+                return Err(Error::Rejected);
+            }
+            self.accept_keys(from, Some(setup_key), None, now)?;
+            let accept_transcript = self.prepare_session(from, secret, now)?;
+            let (packet, _) = self.device.send_detached(from, PAYLOAD_CONTROL, &Control::LinkAccept { offer_transcript }.encode(), None)?;
+            Ok((packet, linking::digits(&offer_transcript, &accept_transcript)))
+        })();
+        if result.is_err() {
+            // Nothing of a failed attempt stays, so that another offer can be tried.
+            let mut batch = Batch::new();
+            batch.delete(DIRECTORY, self.device.account_id());
+            self.device.write(batch)?;
+        }
+        result
+    }
+
+    /// On the active device: processes the answer of the new device and returns the six
+    /// digits to show. `offer_transcript` is what `link_offer` returned.
+    pub fn link_digits(&mut self, from: &Peer, answer: &[u8], code: &linking::LinkCode, identity_public_key: &[u8], offer_transcript: &[u8; 64], now: u64) -> Result<u32> {
+        // The new device is not in the list yet, so its setup is verified against the
+        // identity key whose identifier was scanned.
+        if signature::identity_key_id(identity_public_key)? != code.identity_key_id || from.device_id != code.device_id {
+            return Err(Error::Rejected);
+        }
+        let parsed = Packet::decode(answer)?;
+        let (header, sealed) = parsed.setup.ok_or(Error::Input)?;
+        let decoded = setup::Header::decode(header)?;
+        let keys = self.own_keys()?;
+        let (setup_key, setup_private_key) = keys.setup_key(&decoded.setup_key_id).ok_or(Error::Rejected)?;
+        let receive_key = if decoded.receive_key_id == [0u8; 32] { None } else { Some(keys.receive_key(&decoded.receive_key_id).ok_or(Error::Rejected)?) };
+        let own_public_key = self.identity()?.1;
+        let identity_key_id = signature::identity_key_id(&own_public_key)?;
+        let own = Own { device: setup::Device { account_id: self.device.account_id(), device_id: self.device.device_id(), identity_key_id: &identity_key_id }, setup_key, setup_private_key, receive_key };
+        let accepted = setup::receive(header, sealed, &own, now, &code.secret[..])?.verify(identity_public_key)?;
+        if accepted.claims.sender_device_id != from.device_id {
+            return Err(Error::Rejected);
+        }
+        let accept_transcript = accepted.transcript;
+        self.device.accept_setup(from, &accepted, now)?;
+        let (received, _) = self.device.receive_detached(from, answer, &keys, now)?;
+        if received.payload_type != PAYLOAD_CONTROL || Control::decode(&received.data)? != (Control::LinkAccept { offer_transcript: *offer_transcript }) {
+            return Err(Error::Rejected);
+        }
+        Ok(linking::digits(offer_transcript, &accept_transcript))
+    }
+
+    /// On the active device, once the user has confirmed the digits on both: adds the new
+    /// device to the account and sends it the history key. Returns the entry to publish
+    /// and the packet for the new device.
+    pub fn link_finish(&mut self, new: &Peer, identity_public_key: &[u8], now: u64) -> Result<(Published, Vec<u8>)> {
+        let entry = self.add_device(new.device_id, identity_public_key, now)?;
+        let transfer = self.device.history()?.device_transfer()?;
+        let (packet, _) = self.device.send_detached(new, PAYLOAD_HISTORY_KEY, &transfer, None)?;
+        Ok((entry, packet))
+    }
+
+    // History (section 10.3)
+
+    /// Whether the history key is due for rotation.
+    pub fn history_rotation_due(&self, now: u64) -> Result<bool> {
+        let last = self.device.record(HISTORY_ROTATED, b"")?.and_then(|record| record[..].try_into().ok().map(u64::from_be_bytes));
+        Ok(last.is_none_or(|last| now.saturating_sub(last) >= HISTORY_ROTATION))
+    }
+
+    /// Starts a rotation: the new key goes to every other device of the account that this
+    /// one has a session with. The service is then asked to move the account, with the
+    /// check value and the link.
+    pub fn rotate_history(&mut self) -> Result<HistoryRotation> {
+        self.may_send()?;
+        let mut keyring = self.device.history()?;
+        let new_key: [u8; 32] = self.device.random();
+        let rotation = keyring.rotate(Zeroizing::new(new_key), &self.device.random(), &self.device.random())?;
+        self.device.set_history(&keyring)?;
+        let mut packets = Vec::new();
+        for peer in self.recipients(&[self.device.account_id().to_vec()])? {
+            if self.device.has_session(&peer)? {
+                let (packet, _) = self.device.send_detached(&peer, PAYLOAD_HISTORY_KEY, &rotation.transfer, None)?;
+                packets.push((peer, packet));
+            }
+        }
+        Ok(HistoryRotation { packets, new_epoch: rotation.new_epoch, check: rotation.check, link: rotation.link })
+    }
+
+    /// The service reports the account's history epoch and check value.
+    pub fn confirm_history(&mut self, epoch: u32, check: &[u8; 32], now: u64) -> Result<u64> {
+        let mut keyring = self.device.history()?;
+        let before = keyring.current_epoch();
+        keyring.confirm(epoch, check)?;
+        self.device.set_history(&keyring)?;
+        let mut batch = Batch::new();
+        if keyring.current_epoch() != before {
+            batch.put(HISTORY_ROTATED, b"", &now.to_be_bytes());
+        }
+        self.device.write(batch)
     }
 
     /// After a restore (section 14.1): forgets the sending sessions and returns the devices

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use ecpqai_core::checkpoint::{self, base64_encode, key_id, Checkpoint};
-use ecpqai_core::client::{Action, Client, Maintenance, Published};
+use ecpqai_core::client::{Action, Client, Maintenance, Notice, Published};
+use ecpqai_core::linking::{LinkCode, CODE_LIFETIME};
 use ecpqai_core::device::{Delivery, Peer};
 use ecpqai_core::devices::DeviceList;
 use ecpqai_core::message::{self, Content};
@@ -564,4 +565,66 @@ fn a_restored_client_replaces_its_sessions() {
     let from = Peer { account_id: account_id.clone(), device_id };
     bob.client.receive(&Delivery { from: &from, conversation_id: &CONVERSATION, message_id: &id, content_hash: &third.object.content_hash, packet }, true, NOW).unwrap();
     assert_eq!(bob.client.device().read(&third.object.bytes, &CONVERSATION, &id, &from).unwrap().body, b"3");
+}
+
+#[test]
+fn a_device_is_linked_and_follows_a_history_rotation() {
+    let directory = Directory::new("linking");
+    let mut log = Log::default();
+    let mut phone = user(&directory, 2, &mut log);
+    let account = phone.account_id.clone();
+
+    // The tablet registers as pending and shows a code.
+    let store = Store::open(&directory.0.join("tablet.db"), &STORAGE_KEY, 0, random(5000)).unwrap();
+    let (mut tablet, tablet_identity, maintenance) = Client::join(store, &account, random(5001), NOW).unwrap();
+    tablet.accept_policy(&authority().policy, &authority().roots, NOW).unwrap();
+    let tablet_setup_key = maintenance.setup_key.unwrap();
+    let secret = [0x5e; 32];
+    let shown = LinkCode { account_id: account.clone(), device_id: tablet.peer().device_id, identity_key_id: signature::identity_key_id(&tablet_identity).unwrap(), secret: Zeroizing::new(secret), expires: NOW + CODE_LIFETIME }.encode().unwrap();
+
+    // The phone scans it, checks the pending registration and makes the offer.
+    let code = LinkCode::decode(&shown, NOW).unwrap();
+    let (offer, offer_transcript) = phone.client.link_offer(&code, &tablet_identity, (&tablet_setup_key.encoded, &tablet_setup_key.signature), NOW).unwrap();
+    // A registration with another identity than the one scanned is refused.
+    let other_identity = signature::public_key(&signature::PrivateKey { ed25519: Zeroizing::new([3; 32]), ml_dsa: Zeroizing::new([4; 32]) }).unwrap();
+    assert_eq!(phone.client.link_offer(&code, &other_identity, (&tablet_setup_key.encoded, &tablet_setup_key.signature), NOW).err(), Some(Error::Rejected));
+
+    // The tablet accepts with the secret it showed; both show the same digits.
+    assert!(tablet.link_accept(&phone.peer(), &offer, &[0x11; 32], &phone.entries, (&phone.setup_key.encoded, &phone.setup_key.signature), NOW).is_err());
+    let (answer, tablet_digits) = tablet.link_accept(&phone.peer(), &offer, &secret, &phone.entries, (&phone.setup_key.encoded, &phone.setup_key.signature), NOW).unwrap();
+    let phone_digits = phone.client.link_digits(&tablet.peer(), &answer, &code, &tablet_identity, &offer_transcript, NOW).unwrap();
+    assert_eq!(phone_digits, tablet_digits);
+
+    // The user confirms: the tablet enters the list and receives the history key.
+    let (entry, key_packet) = phone.client.link_finish(&tablet.peer(), &tablet_identity, NOW).unwrap();
+    phone.entries.push((entry.encoded, entry.signature));
+    assert_eq!(tablet.receive_detached(&phone.peer(), &key_packet, NOW).unwrap().0, Notice::HistoryKey);
+    tablet.accept_list(&account, &phone.entries[1..], None).unwrap();
+    assert_eq!(tablet.device().history().unwrap().current_epoch(), 1);
+    assert_eq!(phone.list().active.len(), 2);
+    // A whole history key is taken once, and only from the linking session.
+    let again = phone.client.device().history().unwrap().device_transfer().unwrap();
+    let (replayed, _) = phone.client.device().send_detached(&tablet.peer(), 2, &again, None).unwrap();
+    assert_eq!(tablet.receive_detached(&phone.peer(), &replayed, NOW).err(), Some(Error::Rejected));
+
+    // A week later the phone rotates the history key. The tablet follows once the service
+    // has moved the account.
+    let later = NOW + 8 * DAY;
+    assert!(phone.client.history_rotation_due(later).unwrap());
+    assert!(!phone.client.history_rotation_due(NOW + DAY).unwrap());
+    let rotation = phone.client.rotate_history().unwrap();
+    assert_eq!((rotation.packets.len(), rotation.new_epoch), (1, 2));
+    assert_eq!(tablet.receive_detached(&phone.peer(), &rotation.packets[0].1, later).unwrap().0, Notice::HistoryKey);
+    assert_eq!(tablet.device().history().unwrap().current_epoch(), 1);
+    assert_eq!(tablet.confirm_history(2, &[0; 32], later).err(), Some(Error::Rejected));
+    tablet.confirm_history(2, &rotation.check, later).unwrap();
+    phone.client.confirm_history(2, &rotation.check, later).unwrap();
+    assert_eq!((tablet.device().history().unwrap().current_epoch(), phone.client.device().history().unwrap().current_epoch()), (2, 2));
+    assert!(!phone.client.history_rotation_due(later + DAY).unwrap());
+
+    // The tablet cannot use a session and asks for a new one, at most once an hour.
+    let asked = tablet.ask_for_session(&phone.peer(), [9; 16], later).unwrap().unwrap();
+    assert!(tablet.ask_for_session(&phone.peer(), [9; 16], later + 60_000).unwrap().is_none());
+    assert_eq!(phone.client.receive_detached(&tablet.peer(), &asked, later).unwrap().0, Notice::SessionDropped);
+    assert!(!phone.client.device().has_session(&tablet.peer()).unwrap());
 }

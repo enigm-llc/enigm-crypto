@@ -355,6 +355,18 @@ impl Device {
         Ok(out)
     }
 
+    /// Whether a receiving session with this identifier exists for the peer.
+    pub fn has_receiver(&self, peer: &Peer, sid: &[u8]) -> Result<bool> {
+        Ok(self.store.get(RECEIVER, &peer.session(sid))?.is_some())
+    }
+
+    /// Forgets the session that sends to a device.
+    pub fn drop_sender(&mut self, peer: &Peer) -> Result<u64> {
+        let mut batch = Batch::new();
+        batch.delete(SENDER, &peer.name());
+        self.store.commit(batch)
+    }
+
     /// Forgets the sessions with a device: the one that sends to it and those that receive
     /// from it.
     pub fn drop_peer(&mut self, peer: &Peer) -> Result<u64> {
