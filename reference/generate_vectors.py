@@ -138,6 +138,29 @@ def packet_vector():
     }
 
 
+def device_list_vector():
+    account, first, second = seq(0x30, 20), seq(0x40, 16), seq(0x50, 16)
+    identity = seq(0x0A, 32) + seq(0x0B, 2592)
+    add = structures.device_list_entry(account, 0, 0, bytes(64), bytes(64), 1, first, first, 1_800_000_000_000,
+                                       identity + structures.suites([1]))
+    signature = seq(0x0C, 4691)
+    head = structures.entry_hash(add, signature)
+    update = structures.device_list_entry(account, 0, 1, head, bytes(64), 3, first, first, 1_800_000_000_001,
+                                          structures.suites([1, 2]))
+    remove = structures.device_list_entry(account, 0, 2, seq(0x0D, 64), bytes(64), 2, second, first,
+                                          1_800_000_000_002, b"")
+    reject = structures.device_list_entry(account, 0, 3, seq(0x0E, 64), bytes(64), 4, first, first,
+                                          1_800_000_000_003, seq(0x0F, 64))
+    return {
+        "account_id": account, "first_device": first, "second_device": second,
+        "identity_rule": "32 bytes counting up from 0a, then 2592 from 0b",
+        "signature_rule": "4691 bytes counting up from 0c",
+        "add_hash": H(add), "add_entry_hash": head, "update": update, "remove": remove, "reject": reject,
+        "verification_code": structures.verification_code(head, seq(0x10, 64)),
+        "verification_other": seq(0x10, 64),
+    }
+
+
 def history_vector():
     binding = dict(account_id=seq(0x30, 16), conversation_id=seq(0x10, 16), message_id=seq(0x20, 16),
                    sender_account_id=seq(0x31, 16), sender_device_id=seq(0x40, 16), content_hash=seq(0x00, 64))
@@ -171,6 +194,7 @@ def build() -> str:
         "session": session_vector(),
         "structures": structures_vector(),
         "packet": packet_vector(),
+        "device_list": device_list_vector(),
         "history": history_vector(),
         "file": file_vector(),
     }

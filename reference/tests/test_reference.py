@@ -159,6 +159,21 @@ class Structures(unittest.TestCase):
                             structures.signature_transcript(b"setup key", b"m"))
 
 
+class DeviceLists(unittest.TestCase):
+    def test_suites_have_one_encoding(self):
+        self.assertEqual(structures.suites([1, 2]), bytes([2, 0, 1, 0, 2]))
+        for bad in ([], [2, 1], [1, 1], list(range(1, 10))):
+            with self.assertRaises(ValueError):
+                structures.suites(bad)
+
+    def test_verification_code(self):
+        a, b = fill(1, 64), fill(2, 64)
+        code = structures.verification_code(a, b)
+        self.assertEqual(len(code), 60)
+        self.assertTrue(code.isdigit())
+        self.assertEqual(code, structures.verification_code(b, a))
+
+
 class Packets(unittest.TestCase):
     def test_sizes(self):
         sid, key = fill(1, 16), fill(2, 32)

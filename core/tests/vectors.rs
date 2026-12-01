@@ -310,3 +310,33 @@ fn packets_match() {
     assert_eq!(third.len() as u64, v["step_packet_length"].as_u64().unwrap());
     assert_eq!(hash(&third).to_vec(), hex(&v["step_packet_hash"]));
 }
+
+#[test]
+fn device_list_entries_match() {
+    use ecpqai_core::devices::{entry_hash, verification_code, Action, Entry};
+    use ecpqai_core::encoding::hash;
+
+    let all = vectors();
+    let v = &all["device_list"];
+    let account = hex(&v["account_id"]);
+    let (first, second): ([u8; 16], [u8; 16]) = (arr(&v["first_device"]), arr(&v["second_device"]));
+    let mut identity = counting(0x0a, 32);
+    identity.extend_from_slice(&counting(0x0b, 2592));
+    let entry = |seq: u32, previous: [u8; 64], device_id: [u8; 16], time: u64, action: Action| Entry { account_id: account.clone(), era: 0, seq, previous, previous_era_head: [0; 64], device_id, signer: first, time, action };
+
+    let add = entry(0, [0; 64], first, 1_800_000_000_000, Action::Add { identity, suites: vec![1] }).encode().unwrap();
+    assert_eq!(hash(&add).to_vec(), hex(&v["add_hash"]));
+    let head = entry_hash(&add, &counting(0x0c, 4691));
+    assert_eq!(head.to_vec(), hex(&v["add_entry_hash"]));
+
+    let update = entry(1, head, first, 1_800_000_000_001, Action::Update { suites: vec![1, 2] });
+    assert_eq!(update.encode().unwrap(), hex(&v["update"]));
+    assert_eq!(Entry::decode(&hex(&v["update"])).unwrap(), update);
+    let remove = entry(2, counting(0x0d, 64).try_into().unwrap(), second, 1_800_000_000_002, Action::Remove);
+    assert_eq!(remove.encode().unwrap(), hex(&v["remove"]));
+    let reject = entry(3, counting(0x0e, 64).try_into().unwrap(), first, 1_800_000_000_003, Action::Reject { genesis: counting(0x0f, 64).try_into().unwrap() });
+    assert_eq!(reject.encode().unwrap(), hex(&v["reject"]));
+    assert_eq!(Entry::decode(&hex(&v["reject"])).unwrap(), reject);
+
+    assert_eq!(verification_code(&head, &arr(&v["verification_other"])), v["verification_code"].as_str().unwrap());
+}

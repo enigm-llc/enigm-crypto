@@ -85,3 +85,32 @@ def _lengths(*pairs: tuple[bytes, int]) -> None:
     for value, length in pairs:
         if len(value) != length:
             raise ValueError(f"expected {length} bytes, got {len(value)}")
+
+
+def suites(values: list[int]) -> bytes:
+    """A count followed by the suites, in strictly increasing order."""
+    if not 1 <= len(values) <= 8 or any(a >= b for a, b in zip(values, values[1:])):
+        raise ValueError("suites must be one to eight, strictly increasing")
+    return u8(len(values)) + b"".join(u16(value) for value in values)
+
+
+def device_list_entry(account_id: bytes, era: int, seq: int, previous: bytes, previous_era_head: bytes,
+                      action: int, device_id: bytes, signer: bytes, time: int, body: bytes) -> bytes:
+    """`body` is what follows the common fields: identity and suites for an
+    add (1), nothing for a remove (2), suites for an update (3), the rejected
+    first entry for a reject (4)."""
+    _lengths((previous, 64), (previous_era_head, 64), (device_id, 16), (signer, 16))
+    if not 16 <= len(account_id) <= 64 or action not in (1, 2, 3, 4):
+        raise ValueError("bad entry")
+    return (u8(1) + vec(account_id) + u32(era) + u32(seq) + previous + previous_era_head
+            + u8(action) + device_id + signer + u64(time) + body)
+
+
+def entry_hash(encoded: bytes, signature: bytes) -> bytes:
+    return H(frame(label("device list entry"), encoded, signature))
+
+
+def verification_code(first: bytes, second: bytes) -> str:
+    low, high = sorted((first, second))
+    digest = H(frame(label("verification code"), low, high))
+    return "".join(f"{int.from_bytes(digest[i:i + 5], 'big') % 100000:05d}" for i in range(0, 60, 5))
