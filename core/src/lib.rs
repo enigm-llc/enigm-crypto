@@ -19,6 +19,7 @@ pub mod content;
 pub mod device;
 pub mod devices;
 pub mod encoding;
+pub mod envelope;
 pub mod files;
 pub mod frodo;
 pub mod history;
