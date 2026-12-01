@@ -4,7 +4,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from ecpqai import content, files, history, session, structures
+from ecpqai import content, files, history, packets, session, structures
 from ecpqai.encoding import frame, label, u32
 from ecpqai.padding import pad, padme, unpad
 from ecpqai.primitives import kdf
@@ -157,6 +157,28 @@ class Structures(unittest.TestCase):
     def test_purpose_separates_signatures(self):
         self.assertNotEqual(structures.signature_transcript(b"setup", b"m"),
                             structures.signature_transcript(b"setup key", b"m"))
+
+
+class Packets(unittest.TestCase):
+    def test_sizes(self):
+        sid, key = fill(1, 16), fill(2, 32)
+        plain = packets.build(key, packets.header(sid, 0, 0), fill(3, 64), fill(4, 12), 1, bytes(33))
+        self.assertEqual(len(plain), 79)
+        step = packets.step(bytes(32), bytes(32), bytes(1568))
+        self.assertEqual(len(packets.header(sid, 1, 0, step_=(3, step))) - 17, 1637)
+        deep = packets.step(bytes(32), bytes(32), bytes(1568), bytes(32), bytes(21696))
+        self.assertEqual(len(packets.header(sid, 1, 0, step_=(3, deep))) - 17, 23365)
+        self.assertEqual(len(packets.state(0, 0, bytes(16), 0, 0, bytes(16), bytes(8))), 56)
+
+    def test_round_trip_and_binding(self):
+        sid, key = fill(1, 16), fill(2, 32)
+        packet = packets.build(key, packets.header(sid, 2, 7), fill(3, 64), fill(4, 12), 3, b"data")
+        self.assertEqual(packets.read(key, packet, 17, fill(3, 64)), (3, b"data"))
+        with self.assertRaises(InvalidTag):
+            packets.read(key, packet, 17, fill(5, 64))
+        moved = bytes([packet[0] | packets.DETACHED]) + packet[1:]
+        with self.assertRaises(InvalidTag):
+            packets.read(key, moved, 17, fill(3, 64))
 
 
 class History(unittest.TestCase):

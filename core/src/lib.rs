@@ -5,7 +5,8 @@
 //! `reference/`. Key encapsulation and signatures are checked against vectors written with an
 //! independent JavaScript implementation (`tests/pq-vectors.mjs`). FrodoKEM is checked against the
 //! known answers of its reference package. Published keys and the session setup are checked
-//! for their encodings against the Python reference and end to end between two devices.
+//! for their encodings against the Python reference and end to end between two devices, and so
+//! are packets and the two sides of a session.
 
 #![deny(unsafe_code)]
 
@@ -16,8 +17,11 @@ pub mod frodo;
 pub mod history;
 pub mod kem;
 pub mod keys;
+pub mod packet;
 pub mod padding;
 pub mod primitives;
+pub mod receiving;
+pub mod sending;
 pub mod session;
 pub mod setup;
 pub mod signature;
@@ -33,6 +37,10 @@ pub enum Error {
     Rejected,
     /// A private key does not derive the public key stored with it.
     KeyMismatch,
+    /// The packet cannot be processed yet: keep it and try again after later packets.
+    Waiting,
+    /// The operation is not allowed in the current state of the session.
+    State,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;

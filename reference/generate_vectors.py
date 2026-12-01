@@ -9,8 +9,8 @@ import json
 import sys
 from pathlib import Path
 
-from ecpqai import content, files, history, session, structures
-from ecpqai.encoding import H
+from ecpqai import content, files, history, packets, session, structures
+from ecpqai.encoding import H, u8
 from ecpqai.padding import pad
 
 
@@ -109,6 +109,35 @@ def structures_vector():
     }
 
 
+def packet_vector():
+    sid, root, chain = seq(0x12, 16), seq(0x22, 32), seq(0x32, 32)
+    content_hash, device = seq(0x42, 64), seq(0x52, 16)
+    # A packet with a content key, the third of epoch 4.
+    first = packets.build(session.message_key(chain), packets.header(sid, 4, 2), content_hash,
+                          seq(0x62, 12), 1, u8(0) + seq(0x72, 32))
+    # The next packet belongs to no message and carries a state section.
+    chain_2 = session.next_chain_key(chain)
+    state = packets.state(1, 4, seq(0x82, 16), 2, 9, seq(0x92, 16), seq(0xA2, 8))
+    second = packets.build(session.message_key(chain_2), packets.header(sid, 4, 3, state_=state, detached=True),
+                           session.detached_binding(device), seq(0x63, 12), 0, b"")
+    # A step to epoch 5 and its first packet.
+    step = packets.step(seq(0xB2, 32), seq(0xC2, 32), seq(0xD2, 1568))
+    t = session.step_transcript(sid, 5, step)
+    ss_x, ss_m = seq(0xE2, 32), seq(0xF2, 32)
+    root_5, chain_5 = session.epoch(root, session.step_secret(ss_x, ss_m), sid, 5, t)
+    third = packets.build(session.message_key(chain_5), packets.header(sid, 5, 0, step_=(4, step)),
+                          content_hash, seq(0x64, 12), 3, b"step")
+    return {
+        "sid": sid, "root": root, "chain_key": chain, "content_hash": content_hash,
+        "recipient_device_id": device, "content_key_packet": first,
+        "state": state, "detached_packet": second,
+        "step_hash": H(step), "step_rule": "kind 1, then bytes counting up from b2, c2 and d2",
+        "step_ss_x": ss_x, "step_ss_m": ss_m,
+        "root_5": root_5, "chain_key_5": chain_5, "step_packet_hash": H(third),
+        "step_packet_length": len(third),
+    }
+
+
 def history_vector():
     binding = dict(account_id=seq(0x30, 16), conversation_id=seq(0x10, 16), message_id=seq(0x20, 16),
                    sender_account_id=seq(0x31, 16), sender_device_id=seq(0x40, 16), content_hash=seq(0x00, 64))
@@ -141,6 +170,7 @@ def build() -> str:
         "content": content_vector(),
         "session": session_vector(),
         "structures": structures_vector(),
+        "packet": packet_vector(),
         "history": history_vector(),
         "file": file_vector(),
     }

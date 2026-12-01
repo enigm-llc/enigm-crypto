@@ -250,3 +250,63 @@ fn structures_match() {
     let signed = ecpqai_core::encoding::frame(&[&th, &encoded_claims]);
     assert_eq!(signature::transcript(b"setup", &signed), hex(&v["signed_message"]));
 }
+
+#[test]
+fn packets_match() {
+    use ecpqai_core::encoding::hash;
+    use ecpqai_core::packet::{self, Packet, State, Step};
+    use ecpqai_core::sending::{Outgoing, Sender};
+    use zeroize::Zeroizing;
+
+    let all = vectors();
+    let v = &all["packet"];
+    let content_hash: [u8; 64] = arr(&v["content_hash"]);
+    let device: [u8; 16] = arr(&v["recipient_device_id"]);
+    let mut sender = Sender {
+        sid: arr(&v["sid"]),
+        epoch: 4,
+        n: 2,
+        root: Zeroizing::new(arr(&v["root"])),
+        chain_key: Zeroizing::new(arr(&v["chain_key"])),
+        setup: None,
+        step: None,
+        epoch_started: 0,
+        threshold: 50,
+        receive_key_id: [0; 32],
+    };
+    let mut data = vec![0u8];
+    data.extend_from_slice(&counting(0x72, 32));
+    let first = sender
+        .packet(&Outgoing { content_hash: Some(&content_hash), recipient_device_id: &device, state: None, payload_type: packet::PAYLOAD_CONTENT_KEY, data: &data, nonce: counting(0x62, 12).try_into().unwrap() })
+        .unwrap();
+    assert_eq!(first, hex(&v["content_key_packet"]));
+    assert_eq!(first.len(), 79);
+
+    let state = State { sender_era: 1, sender_seq: 4, sender_head: counting(0x82, 16).try_into().unwrap(), recipient_era: 2, recipient_seq: 9, recipient_head: counting(0x92, 16).try_into().unwrap(), sender_receive_key: counting(0xa2, 8).try_into().unwrap() };
+    assert_eq!(state.encode(), hex(&v["state"]));
+    let second = sender
+        .packet(&Outgoing { content_hash: None, recipient_device_id: &device, state: Some(&state), payload_type: packet::PAYLOAD_NONE, data: &[], nonce: counting(0x63, 12).try_into().unwrap() })
+        .unwrap();
+    assert_eq!(second, hex(&v["detached_packet"]));
+    let parsed = Packet::decode(&second).unwrap();
+    assert_eq!((parsed.epoch, parsed.n, parsed.detached, parsed.state), (4, 3, true, Some(state)));
+
+    // The step of the vector, applied by hand: the sender's own step draws fresh keys.
+    let step = Step { receive_key_id: counting(0xb2, 32).try_into().unwrap(), ephemeral: counting(0xc2, 32).try_into().unwrap(), ml_kem_ct: counting(0xd2, 1568), deep: None }.encode().unwrap();
+    assert_eq!(hash(&step).to_vec(), hex(&v["step_hash"]));
+    let transcript = session::step_transcript(&sender.sid, 5, &step);
+    let secret = session::step_secret(&hex(&v["step_ss_x"]), &hex(&v["step_ss_m"]), None);
+    let (root, chain_key) = session::epoch(&sender.root, &secret, &sender.sid, 5, &transcript);
+    assert_eq!(root.to_vec(), hex(&v["root_5"]));
+    assert_eq!(chain_key.to_vec(), hex(&v["chain_key_5"]));
+    sender.step = Some((sender.n, step));
+    sender.epoch = 5;
+    sender.n = 0;
+    sender.root = root;
+    sender.chain_key = chain_key;
+    let third = sender
+        .packet(&Outgoing { content_hash: Some(&content_hash), recipient_device_id: &device, state: None, payload_type: packet::PAYLOAD_CONTROL, data: b"step", nonce: counting(0x64, 12).try_into().unwrap() })
+        .unwrap();
+    assert_eq!(third.len() as u64, v["step_packet_length"].as_u64().unwrap());
+    assert_eq!(hash(&third).to_vec(), hex(&v["step_packet_hash"]));
+}
