@@ -1105,8 +1105,10 @@ impl Client {
         result
     }
 
-    /// On the active device: processes the answer of the new device and returns the six
-    /// digits to show. `offer_transcript` is what `link_offer` returned.
+    /// On the active device: checks the answer of the new device. `offer_transcript` is
+    /// what `link_offer` returned. Linking does not depend on the six digits it returns:
+    /// the new device was identified by the code that was scanned. An application may show
+    /// them on both devices as an extra comparison.
     pub fn link_digits(&mut self, from: &Peer, answer: &[u8], code: &linking::LinkCode, identity_public_key: &[u8], offer_transcript: &[u8; 64], now: u64) -> Result<u32> {
         // The new device is not in the list yet, so its setup is verified against the
         // identity key whose identifier was scanned.
@@ -1135,8 +1137,8 @@ impl Client {
         Ok(linking::digits(offer_transcript, &accept_transcript))
     }
 
-    /// On the active device, once the user has confirmed the digits on both: adds the new
-    /// device to the account and sends it the history key and the contacts the user has
+    /// On the active device, once the answer of the new device has been checked: adds the
+    /// new device to the account and sends it the history key and the contacts the user has
     /// verified. Returns the entry to publish and the packets for the new device, in order.
     pub fn link_finish(&mut self, new: &Peer, identity_public_key: &[u8], now: u64) -> Result<(Published, Vec<Vec<u8>>)> {
         let entry = self.add_device(new.device_id, identity_public_key, now)?;

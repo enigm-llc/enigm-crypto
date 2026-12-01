@@ -407,20 +407,22 @@ export class MessagingClient extends Verifier {
     return {to: {accountId: at(parts, 0), deviceId: at(parts, 1)}, packet: at(parts, 2), transcript: at(parts, 3), generation: toNumber(at(parts, 4))};
   }
 
-  /** On the new device: accepts the offer. Show `digits` and compare them with the other device. */
+  /**
+   * On the new device: accepts the offer. `digits` are the same six digits the
+   * other device gets; showing them is optional.
+   */
   async linkAccept(from: Peer, offer: Bytes, entries: readonly SignedEntry[], setupKey: Published, now: number): Promise<{packet: Bytes; digits: number; generation: number}> {
     const parts = await this.run(Op.linkAccept, [...peerFields(from), offer, entriesField(entries), setupKey.encoded, setupKey.signature, number(now)]);
     return {packet: at(parts, 0), digits: toNumber(at(parts, 1)), generation: toNumber(at(parts, 2))};
   }
 
-  /** On the active device: the digits to show for the answer of the new device. */
+  /** On the active device: checks the answer of the new device. Must succeed before `linkFinish`. */
   async linkDigits(from: Peer, answer: Bytes, code: Bytes, identityPublicKey: Bytes, offerTranscript: Bytes, now: number): Promise<number> {
     return toNumber(at(await this.run(Op.linkDigits, [...peerFields(from), answer, code, identityPublicKey, offerTranscript, number(now)]), 0));
   }
 
   /**
-   * On the active device, once the user has confirmed the digits on both
-   * devices. The packets, in order, give the new device the history key and
+   * On the active device, after `linkDigits` succeeded. The packets, in order, give the new device the history key and
    * the contacts the user has verified.
    */
   async linkFinish(newDevice: Peer, identityPublicKey: Bytes, now: number): Promise<{entry: SignedEntry; packets: Bytes[]; generation: number}> {

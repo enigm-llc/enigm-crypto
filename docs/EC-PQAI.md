@@ -1037,28 +1037,34 @@ confirms with the device's PIN or biometrics, and scans the code. Then:
    `{ code = 2 }`, the offer. N creates a session to E, also with
    `psk = secret`, and answers `{ code = 3; opaque th_offer[64] }`, the
    accept, naming the `th` of E's setup.
-3. Both devices show six digits and the name of the other device. The digits
-   are the first eight bytes of
-   `H(frame(L("link code"), th_offer, th_accept))`, read as an integer and
-   reduced modulo 1,000,000. The user compares them and confirms on both.
+3. E checks N's answer: its setup opens with `secret` and is signed by the
+   identity key whose identifier was in the code.
 4. E appends the `add` entry for N to the device list and sends N the
    history key (section 10.4). Every device of the account is notified.
 
 N accepts at most one offer per code. It trusts the device list it is given
-because the offer could only come from someone who saw the code, and the
-compared digits tie that offer to the device in the user's hand.
+because the offer could only come from someone who saw the code. E adds the
+right key because the code, scanned from N's own screen, names it.
+
+Both properties rest on the code being seen only by the device that scans
+it while it is valid. Devices MAY also show six digits for the user to
+compare: the first eight bytes of
+`H(frame(L("link code"), th_offer, th_accept))`, read as an integer and
+reduced modulo 1,000,000. They tie the two setups together and protect a
+user whose code was seen by someone else.
 
 Contacts see that a device was added.
 
 ### 11.2 Removing a device
 
-Only a device of the account can remove a device: any active device
-appends a `remove` entry. A removal asked for elsewhere, such as the
-account's web console, is carried out in two parts. The service stops
-serving the device at once, so that it receives nothing more. The entry is
-appended by the next device of the account that comes online, which is
-told that a removal is pending. Until then senders still encrypt to the
-device, and nothing is delivered to it.
+Only a device of the account can sign a removal: any active device appends
+a `remove` entry. A removal asked for elsewhere, such as the account's web
+console, takes effect for the user at once: the service stops serving the
+device and no longer shows it. The entry itself is appended, without asking
+the user again, by the next device of the account that connects. Until then
+senders may still encrypt to the removed device; nothing is delivered to it.
+If the account has no device left, the entry is never needed: the next
+device starts from zero.
 
 The removing device deletes its sessions with the removed one and rotates
 the history key. Other devices and
@@ -1109,11 +1115,11 @@ that has no keys and cannot be linked from another.
    erases its keys when it learns of the new era, unless it rejects it as
    described below.
 
-A request to start from zero from a device that is active in the current
-era takes effect at once. A request from any other device waits 14 days from
-the moment it is made. During the wait every device of the account is
-notified and any of them can cancel; the account can use everything except
-messaging.
+Starting from zero takes effect at once, whichever device asks for it: a
+user who has lost every device must not be kept waiting. What protects the
+account is what protects signing in to it, and what follows: every device of
+the old era is told, contacts see the change, and a device that did not ask
+for it can reject it.
 
 Contacts see a new era as a change of keys and lose the verified state of
 section 6.5. A new era is not signed by the old one, so contacts cannot tell
@@ -1638,7 +1644,6 @@ defect whatever else it achieves.
 | Witness quorum in production | 3 of 4 operators |
 | Setups processed from unknown accounts | 20 an hour |
 | Checkpoint interval | 2 minutes |
-| Wait before starting from zero from outside the device list | 14 days |
 | Attachment chunk | 65,536 bytes |
 | Clock tolerance | 5 minutes |
 
