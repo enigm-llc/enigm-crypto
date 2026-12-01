@@ -1,0 +1,119 @@
+"""Writes the test vectors of the reference implementation.
+
+Every input is fixed, so the output is the same on every run. Vectors cover
+the parts of the protocol that do not involve key encapsulation or
+signatures; those take their results as inputs here.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+from ecpqai import content, files, history, session
+from ecpqai.padding import pad
+
+
+def seq(start: int, length: int) -> bytes:
+    return bytes((start + i) % 256 for i in range(length))
+
+
+def hexed(value):
+    if isinstance(value, bytes):
+        return value.hex()
+    if isinstance(value, dict):
+        return {key: hexed(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [hexed(item) for item in value]
+    return value
+
+
+def padding_vectors():
+    return [{"data": seq(0, n), "padded": pad(seq(0, n))} for n in (0, 5, 60, 61, 300)]
+
+
+def content_vector():
+    header = content.MessageHeader(
+        conversation_id=seq(0x10, 16), message_id=seq(0x20, 16),
+        sender_account_id=seq(0x30, 16), sender_device_id=seq(0x40, 16),
+        retention=0, nonce=seq(0x50, 12),
+    )
+    key = seq(0x60, 32)
+    body = content.encode_content(1, 1_800_000_000_000, b"EC-PQAI")
+    com, ciphertext = content.encrypt(key, header, body)
+    return {
+        "content_key": key, "header": header.encode(), "content": body,
+        "commitment": com, "ciphertext": ciphertext,
+        "content_hash": content.content_hash(header, com, ciphertext),
+    }
+
+
+def session_vector():
+    header, claims = seq(0x01, 64), seq(0x02, 48)
+    th = session.setup_transcript(header, seq(0x03, 16), seq(0x04, 16), seq(0x05, 32))
+    ss = [seq(0x70, 32), seq(0x80, 32), seq(0x90, 32)]
+    keys = session.setup_keys(th, *ss, claims)
+    with_psk = session.setup_keys(th, *ss, claims, seq(0xA0, 32))
+    r0, ck0 = session.epoch(keys["root"], b"", keys["sid"], 0, th)
+    step = seq(0x06, 80)
+    t1 = session.step_transcript(keys["sid"], 1, step)
+    r1, ck1 = session.epoch(r0, session.step_secret(seq(0xB0, 32), seq(0xC0, 32)), keys["sid"], 1, t1)
+    chain, message_keys = ck0, []
+    for _ in range(3):
+        message_keys.append(session.message_key(chain))
+        chain = session.next_chain_key(chain)
+    return {
+        "setup_header": header, "recipient_account_id": seq(0x03, 16),
+        "recipient_device_id": seq(0x04, 16), "recipient_identity_key_id": seq(0x05, 32),
+        "claims": claims, "ss_x": ss[0], "ss_m": ss[1], "ss_f": ss[2],
+        "th": th, "seal_key": keys["seal_key"], "sid": keys["sid"], "root": keys["root"],
+        "psk": seq(0xA0, 32), "root_with_psk": with_psk["root"],
+        "epoch0_root": r0, "epoch0_chain_key": ck0, "epoch0_message_keys": message_keys,
+        "step": step, "step_ss_x": seq(0xB0, 32), "step_ss_m": seq(0xC0, 32),
+        "step_transcript": t1, "epoch1_root": r1, "epoch1_chain_key": ck1,
+        "packet_header": seq(0x07, 17),
+        "packet_aad_detached": session.packet_aad(seq(0x07, 17), session.detached_binding(seq(0x04, 16))),
+    }
+
+
+def history_vector():
+    binding = dict(account_id=seq(0x30, 16), conversation_id=seq(0x10, 16), message_id=seq(0x20, 16),
+                   sender_account_id=seq(0x31, 16), sender_device_id=seq(0x40, 16), content_hash=seq(0x00, 64))
+    hk1, hk2, key = seq(0xD0, 32), seq(0xE0, 32), seq(0x60, 32)
+    return {
+        **binding, "history_key_1": hk1, "history_key_2": hk2, "content_key": key,
+        "capsule": history.wrap(hk1, 1, seq(0x51, 12), key, **binding),
+        "check_2": history.check(binding["account_id"], hk2),
+        "link_1": history.link(binding["account_id"], 1, hk2, hk1, seq(0x52, 12)),
+        "rotation_transfer": history.rotation_transfer(binding["account_id"], 2, hk1, hk2, seq(0x53, 12)),
+    }
+
+
+def file_vector():
+    head = files.header(seq(0x11, 16), seq(0x21, 32))
+    key, data = seq(0xF0, 32), seq(0, 70000)
+    com, chunks, chunk_list, file_hash = files.encrypt(key, head, data)
+    return {
+        "file_key": key, "header": head, "data_length": len(data),
+        "data_rule": "byte i is i mod 256", "commitment": com,
+        "chunk_lengths": [len(chunk) for chunk in chunks],
+        "chunk_list": chunk_list, "file_hash": file_hash,
+    }
+
+
+def build() -> str:
+    vectors = {
+        "protocol": "EC-PQAI version 1, draft 1",
+        "padding": padding_vectors(),
+        "content": content_vector(),
+        "session": session_vector(),
+        "history": history_vector(),
+        "file": file_vector(),
+    }
+    return json.dumps(hexed(vectors), indent=2) + "\n"
+
+
+if __name__ == "__main__":
+    target = Path(__file__).parent / "vectors" / "ec-pqai-v1.json"
+    if "--check" in sys.argv:
+        sys.exit(0 if target.read_text() == build() else "vectors are out of date")
+    target.write_text(build())
