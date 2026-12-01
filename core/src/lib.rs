@@ -5,11 +5,12 @@
 //! `reference/`. Key encapsulation and signatures are checked against vectors written with an
 //! independent JavaScript implementation (`tests/pq-vectors.mjs`).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod content;
 pub mod encoding;
 pub mod files;
+pub mod frodo;
 pub mod history;
 pub mod kem;
 pub mod padding;
