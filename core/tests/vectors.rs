@@ -1,0 +1,185 @@
+//! The core must reproduce the vectors written by the Python reference in `reference/`.
+
+use ecpqai_core::{content, files, history, padding, session, Error};
+use serde_json::Value;
+
+fn hex(value: &Value) -> Vec<u8> {
+    let text = value.as_str().expect("hex string");
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex")).collect()
+}
+
+fn arr<const N: usize>(value: &Value) -> [u8; N] {
+    hex(value).try_into().expect("length")
+}
+
+fn vectors() -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../reference/vectors/ec-pqai-v1.json");
+    serde_json::from_str(&std::fs::read_to_string(path).expect("vectors file")).expect("vectors json")
+}
+
+#[test]
+fn padding_matches() {
+    for case in vectors()["padding"].as_array().unwrap() {
+        let data = hex(&case["data"]);
+        let padded = hex(&case["padded"]);
+        assert_eq!(padding::pad(&data), padded);
+        assert_eq!(padding::unpad(&padded).unwrap(), &data[..]);
+    }
+}
+
+#[test]
+fn padding_rejects_bad_input() {
+    let mut padded = padding::pad(b"hello");
+    *padded.last_mut().unwrap() = 1;
+    assert_eq!(padding::unpad(&padded), Err(Error::Input));
+    let mut longer = padding::pad(b"hello");
+    longer.extend_from_slice(&[0u8; 64]);
+    assert_eq!(padding::unpad(&longer), Err(Error::Input));
+    assert_eq!(padding::unpad(&[0u8; 10]), Err(Error::Input));
+}
+
+#[test]
+fn content_matches() {
+    let all = vectors();
+    let v = &all["content"];
+    let encoded = hex(&v["header"]);
+    // Header layout: version, suite, conversation, message, sender account, sender device, retention, nonce.
+    let conversation = &encoded[7..23];
+    let message_id: [u8; 16] = encoded[23..39].try_into().unwrap();
+    let sender_account = &encoded[43..59];
+    let sender_device: [u8; 16] = encoded[59..75].try_into().unwrap();
+    let nonce: [u8; 12] = encoded[76..88].try_into().unwrap();
+    let header = content::MessageHeader {
+        conversation_id: conversation,
+        message_id: &message_id,
+        sender_account_id: sender_account,
+        sender_device_id: &sender_device,
+        retention: encoded[75],
+        nonce: &nonce,
+    };
+    assert_eq!(header.encode(), encoded);
+
+    let key = hex(&v["content_key"]);
+    let body = hex(&v["content"]);
+    let (commitment, ciphertext) = content::encrypt(&key, &header, &body).unwrap();
+    assert_eq!(commitment.to_vec(), hex(&v["commitment"]));
+    assert_eq!(ciphertext, hex(&v["ciphertext"]));
+    assert_eq!(content::content_hash(&header, &commitment, &ciphertext).to_vec(), hex(&v["content_hash"]));
+    assert_eq!(content::decrypt(&key, &header, &commitment, &ciphertext).unwrap(), body);
+
+    let mut other_key = key.clone();
+    other_key[0] ^= 1;
+    assert_eq!(content::decrypt(&other_key, &header, &commitment, &ciphertext), Err(Error::Rejected));
+    let mut altered = ciphertext.clone();
+    altered[0] ^= 1;
+    assert_eq!(content::decrypt(&key, &header, &commitment, &altered), Err(Error::Rejected));
+}
+
+#[test]
+fn session_matches() {
+    let all = vectors();
+    let v = &all["session"];
+    let th = session::setup_transcript(
+        &hex(&v["setup_header"]), &hex(&v["recipient_account_id"]),
+        &hex(&v["recipient_device_id"]), &hex(&v["recipient_identity_key_id"]),
+    );
+    assert_eq!(th.to_vec(), hex(&v["th"]));
+
+    let (ss_x, ss_m, ss_f, claims) = (hex(&v["ss_x"]), hex(&v["ss_m"]), hex(&v["ss_f"]), hex(&v["claims"]));
+    let keys = session::setup_keys(&th, &ss_x, &ss_m, &ss_f, &claims, b"");
+    assert_eq!(keys.seal_key.to_vec(), hex(&v["seal_key"]));
+    assert_eq!(keys.sid.to_vec(), hex(&v["sid"]));
+    assert_eq!(keys.root.to_vec(), hex(&v["root"]));
+    let with_psk = session::setup_keys(&th, &ss_x, &ss_m, &ss_f, &claims, &hex(&v["psk"]));
+    assert_eq!(with_psk.root.to_vec(), hex(&v["root_with_psk"]));
+
+    let (r0, ck0) = session::epoch(&keys.root, b"", &keys.sid, 0, &th);
+    assert_eq!(r0.to_vec(), hex(&v["epoch0_root"]));
+    assert_eq!(ck0.to_vec(), hex(&v["epoch0_chain_key"]));
+
+    let mut chain = ck0.clone();
+    for expected in v["epoch0_message_keys"].as_array().unwrap() {
+        assert_eq!(session::message_key(&chain).to_vec(), hex(expected));
+        chain = session::next_chain_key(&chain);
+    }
+
+    let t1 = session::step_transcript(&keys.sid, 1, &hex(&v["step"]));
+    assert_eq!(t1.to_vec(), hex(&v["step_transcript"]));
+    let secret = session::step_secret(&hex(&v["step_ss_x"]), &hex(&v["step_ss_m"]), None);
+    let (r1, ck1) = session::epoch(&r0, &secret, &keys.sid, 1, &t1);
+    assert_eq!(r1.to_vec(), hex(&v["epoch1_root"]));
+    assert_eq!(ck1.to_vec(), hex(&v["epoch1_chain_key"]));
+
+    let device: [u8; 16] = arr(&v["recipient_device_id"]);
+    assert_eq!(
+        session::packet_aad(&hex(&v["packet_header"]), &session::detached_binding(&device)),
+        hex(&v["packet_aad_detached"])
+    );
+}
+
+#[test]
+fn history_matches() {
+    let all = vectors();
+    let v = &all["history"];
+    let (account, conversation, sender) = (hex(&v["account_id"]), hex(&v["conversation_id"]), hex(&v["sender_account_id"]));
+    let binding = history::Binding {
+        account_id: &account,
+        conversation_id: &conversation,
+        message_id: &arr(&v["message_id"]),
+        sender_account_id: &sender,
+        sender_device_id: &arr(&v["sender_device_id"]),
+        content_hash: &arr(&v["content_hash"]),
+    };
+    let (hk1, hk2, key): ([u8; 32], [u8; 32], [u8; 32]) = (arr(&v["history_key_1"]), arr(&v["history_key_2"]), arr(&v["content_key"]));
+
+    let capsule: [u8; 64] = arr(&v["capsule"]);
+    let nonce: [u8; 12] = capsule[4..16].try_into().unwrap();
+    assert_eq!(history::wrap(&hk1, 1, &nonce, &key, &binding).unwrap(), capsule);
+    assert_eq!(history::unwrap(&hk1, &capsule, &binding).unwrap().to_vec(), key);
+    assert_eq!(history::unwrap(&hk2, &capsule, &binding).unwrap_err(), Error::Rejected);
+    let other = history::Binding { account_id: b"someone else", ..binding };
+    assert_eq!(history::unwrap(&hk1, &capsule, &other).unwrap_err(), Error::Rejected);
+
+    assert_eq!(history::check(&account, &hk2).to_vec(), hex(&v["check_2"]));
+
+    let record = hex(&v["link_1"]);
+    assert_eq!(history::link(&account, 1, &hk2, &hk1, &record[..12].try_into().unwrap()).unwrap(), record);
+    assert_eq!(history::open_link(&account, 1, &hk2, &record).unwrap().to_vec(), hk1);
+
+    let transfer = hex(&v["rotation_transfer"]);
+    assert_eq!(history::rotation_transfer(&account, 2, &hk1, &hk2, &transfer[5..17].try_into().unwrap()).unwrap(), transfer);
+    let (epoch, opened) = history::open_rotation_transfer(&account, &hk1, &transfer).unwrap();
+    assert_eq!((epoch, opened.to_vec()), (2, hk2.to_vec()));
+}
+
+#[test]
+fn file_matches() {
+    let all = vectors();
+    let v = &all["file"];
+    let header: [u8; files::HEADER] = arr(&v["header"]);
+    assert_eq!(files::header(&header[3..19].try_into().unwrap(), &header[19..51].try_into().unwrap()), header);
+
+    let key: [u8; 32] = arr(&v["file_key"]);
+    let data: Vec<u8> = (0..v["data_length"].as_u64().unwrap()).map(|i| (i % 256) as u8).collect();
+    let encrypted = files::encrypt(&key, &header, &data).unwrap();
+    assert_eq!(encrypted.commitment.to_vec(), hex(&v["commitment"]));
+    assert_eq!(encrypted.chunk_list, hex(&v["chunk_list"]));
+    assert_eq!(encrypted.file_hash.to_vec(), hex(&v["file_hash"]));
+    let lengths: Vec<u64> = v["chunk_lengths"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
+    assert_eq!(encrypted.chunks.iter().map(|chunk| chunk.len() as u64).collect::<Vec<_>>(), lengths);
+
+    let decrypted = files::decrypt(&key, &header, &encrypted.commitment, &encrypted.chunks, &encrypted.chunk_list, &encrypted.file_hash);
+    assert_eq!(decrypted.unwrap(), data);
+
+    let mut swapped = encrypted.chunks.clone();
+    swapped.swap(0, 1);
+    assert_eq!(
+        files::decrypt(&key, &header, &encrypted.commitment, &swapped, &encrypted.chunk_list, &encrypted.file_hash),
+        Err(Error::Rejected)
+    );
+    let other = files::encrypt(&key, &header, b"another file").unwrap();
+    assert_eq!(
+        files::decrypt(&key, &header, &encrypted.commitment, &other.chunks, &other.chunk_list, &encrypted.file_hash),
+        Err(Error::Rejected)
+    );
+}
