@@ -52,7 +52,7 @@ fn with_randomness<T>(randomness: &[u8], call: impl FnOnce() -> T) -> Result<T> 
 /// # Safety
 /// `out` must be valid for `length` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn randombytes(out: *mut c_uchar, length: c_ulonglong) -> c_int {
+pub unsafe extern "C" fn ecpqai_frodo_randombytes(out: *mut c_uchar, length: c_ulonglong) -> c_int {
     let Some(bytes) = RANDOMNESS.with(|slot| slot.borrow_mut().take()) else {
         return 1;
     };
@@ -70,7 +70,7 @@ pub unsafe extern "C" fn randombytes(out: *mut c_uchar, length: c_ulonglong) -> 
 /// # Safety
 /// `key` must hold 16 bytes and `schedule` at least 16.
 #[no_mangle]
-pub unsafe extern "C" fn AES128_load_schedule(key: *const u8, schedule: *mut u8) {
+pub unsafe extern "C" fn ecpqai_frodo_aes128_load_schedule(key: *const u8, schedule: *mut u8) {
     // SAFETY: both pointers are valid for 16 bytes by the contract above.
     unsafe { core::ptr::copy_nonoverlapping(key, schedule, 16) };
 }
@@ -81,7 +81,7 @@ pub unsafe extern "C" fn AES128_load_schedule(key: *const u8, schedule: *mut u8)
 /// `plaintext` and `ciphertext` must hold `length` bytes, a multiple of 16, and may be the
 /// same buffer. `schedule` must come from `AES128_load_schedule`.
 #[no_mangle]
-pub unsafe extern "C" fn AES128_ECB_enc_sch(plaintext: *const u8, length: usize, schedule: *const u8, ciphertext: *mut u8) {
+pub unsafe extern "C" fn ecpqai_frodo_aes128_ecb_enc_sch(plaintext: *const u8, length: usize, schedule: *const u8, ciphertext: *mut u8) {
     debug_assert!(length % 16 == 0);
     // SAFETY: valid for the stated lengths by the contract above.
     let key = unsafe { core::slice::from_raw_parts(schedule, 16) };
@@ -99,7 +99,7 @@ pub unsafe extern "C" fn AES128_ECB_enc_sch(plaintext: *const u8, length: usize,
 /// # Safety
 /// `schedule` must hold at least 16 bytes.
 #[no_mangle]
-pub unsafe extern "C" fn AES128_free_schedule(schedule: *mut u8) {
+pub unsafe extern "C" fn ecpqai_frodo_aes128_free_schedule(schedule: *mut u8) {
     // SAFETY: valid for 16 bytes by the contract above.
     unsafe { core::slice::from_raw_parts_mut(schedule, 16) }.zeroize();
 }

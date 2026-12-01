@@ -13,6 +13,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod api;
 pub mod checkpoint;
 pub mod client;
 pub mod content;
@@ -20,6 +21,7 @@ pub mod device;
 pub mod devices;
 pub mod encoding;
 pub mod envelope;
+pub mod ffi;
 pub mod files;
 pub mod frodo;
 pub mod history;
@@ -31,6 +33,7 @@ pub mod packet;
 pub mod padding;
 pub mod policy;
 pub mod primitives;
+pub mod random;
 pub mod receiving;
 pub mod sending;
 pub mod root;

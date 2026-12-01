@@ -16,6 +16,12 @@ fn main() {
         .define("NIX", None)
         .define("_FAST_GENERIC_", None)
         .define("_AES128_FOR_A_", None)
+        // The reference code calls these by names other libraries also use. They are
+        // given names of our own, so that linking next to such a library cannot mix them.
+        .define("randombytes", "ecpqai_frodo_randombytes")
+        .define("AES128_load_schedule", "ecpqai_frodo_aes128_load_schedule")
+        .define("AES128_ECB_enc_sch", "ecpqai_frodo_aes128_ecb_enc_sch")
+        .define("AES128_free_schedule", "ecpqai_frodo_aes128_free_schedule")
         .opt_level(3)
         .warnings(false)
         .compile("frodokem1344");

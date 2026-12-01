@@ -182,3 +182,13 @@ pub fn content_hash_of(object: &[u8]) -> Result<[u8; 64]> {
     let ciphertext = reader.bytes(reader.remaining())?;
     Ok(crate::encoding::hash(&crate::encoding::frame(&[&crate::encoding::label("content hash"), header, commitment, ciphertext])))
 }
+
+/// The message identifier in the header of a stored object.
+pub fn message_id_of(object: &[u8]) -> Result<[u8; 16]> {
+    let mut reader = Reader::new(object);
+    if reader.u8()? != 1 || reader.u16()? != SUITE {
+        return Err(Error::Input);
+    }
+    reader.vec(CONVERSATION_ID_MIN, CONVERSATION_ID_MAX)?;
+    reader.array()
+}

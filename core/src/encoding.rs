@@ -110,3 +110,13 @@ impl<'a> Reader<'a> {
         }
     }
 }
+
+/// The parts of a `frame`. The whole input must be used.
+pub fn unframe(data: &[u8]) -> Result<Vec<&[u8]>> {
+    let mut reader = Reader::new(data);
+    let mut parts = Vec::new();
+    while reader.remaining() > 0 {
+        parts.push(reader.vec(0, usize::MAX)?);
+    }
+    Ok(parts)
+}

@@ -1,0 +1,538 @@
+//! The interface of the core as bytes: one call with an operation number and framed
+//! arguments, one framed result. The C interface and the TypeScript layer are thin wrappers
+//! around it.
+//!
+//! Every argument and every result is a list of byte strings, each preceded by its length
+//! (`frame`). Numbers are eight bytes, big-endian; a flag is one byte; a list is a frame
+//! inside a field.
+
+use std::path::Path;
+
+use zeroize::Zeroizing;
+
+use crate::checkpoint;
+use crate::client::{Action, Client, Notice, Published};
+use crate::device::{Delivery, Peer};
+use crate::devices::{verification_code, DeviceList};
+use crate::encoding::{frame, unframe};
+use crate::files;
+use crate::linking::{LinkCode, CODE_LIFETIME};
+use crate::message::Content;
+use crate::policy::{self, Policy};
+use crate::random;
+use crate::signature;
+use crate::store::Store;
+use crate::transparency::{AccountProof, Ancestor, Hash, MapProof};
+use crate::{Error, Result};
+
+pub mod op {
+    pub const IDENTITY_KEY_ID: u16 = 1;
+    pub const VERIFY_SIGNATURE: u16 = 2;
+    pub const VERIFICATION_CODE: u16 = 3;
+    pub const POLICY_ACCEPT: u16 = 4;
+    pub const CHECKPOINT_VERIFY: u16 = 5;
+    pub const DEVICE_LIST_VERIFY: u16 = 6;
+
+    pub const CREATE: u16 = 100;
+    pub const JOIN: u16 = 101;
+    pub const OPEN: u16 = 102;
+    pub const CLOSE: u16 = 103;
+    pub const STATE: u16 = 104;
+    pub const MAINTENANCE: u16 = 110;
+    pub const ACCEPT_POLICY: u16 = 111;
+    pub const ACCEPT_CHECKPOINT: u16 = 112;
+    pub const ACCEPT_LIST: u16 = 113;
+    pub const ACCEPT_KEYS: u16 = 114;
+    pub const RECIPIENTS: u16 = 115;
+    pub const PREPARE_SESSION: u16 = 116;
+    pub const SEND: u16 = 117;
+    pub const SEND_REMAINING: u16 = 118;
+    pub const ACCEPTED: u16 = 119;
+    pub const RECEIVE: u16 = 120;
+    pub const RECEIVE_DETACHED: u16 = 121;
+    pub const RETRY: u16 = 122;
+    pub const READ: u16 = 123;
+    pub const READ_HISTORY: u16 = 124;
+    pub const LATE_CAPSULE: u16 = 125;
+    pub const FORGET: u16 = 126;
+    pub const LINK_CODE: u16 = 130;
+    pub const LINK_OFFER: u16 = 131;
+    pub const LINK_ACCEPT: u16 = 132;
+    pub const LINK_DIGITS: u16 = 133;
+    pub const LINK_FINISH: u16 = 134;
+    pub const REMOVE_DEVICE: u16 = 135;
+    pub const ROTATE_HISTORY: u16 = 140;
+    pub const CONFIRM_HISTORY: u16 = 141;
+    pub const ALERTED: u16 = 150;
+    pub const CLEAR_ALERT: u16 = 151;
+    pub const RECOVER_FROM_RESTORE: u16 = 152;
+    pub const CHECK_OWN_ACCOUNT: u16 = 153;
+    pub const ASK_FOR_SESSION: u16 = 154;
+    pub const FILE_ENCRYPT: u16 = 160;
+    pub const FILE_DECRYPT: u16 = 161;
+}
+
+/// Status codes of a call.
+pub fn status(error: Error) -> u8 {
+    match error {
+        Error::Input => 1,
+        Error::Rejected => 2,
+        Error::KeyMismatch => 3,
+        Error::Waiting => 4,
+        Error::State => 5,
+        Error::Storage => 6,
+    }
+}
+
+/// What a caller holds between calls.
+#[derive(Default)]
+pub struct Session {
+    client: Option<Client>,
+}
+
+struct Arguments<'a>(Vec<&'a [u8]>);
+
+impl<'a> Arguments<'a> {
+    fn parse(input: &'a [u8], count: usize) -> Result<Self> {
+        let parts = unframe(input)?;
+        if parts.len() != count {
+            return Err(Error::Input);
+        }
+        Ok(Self(parts))
+    }
+
+    fn bytes(&self, index: usize) -> &'a [u8] {
+        self.0[index]
+    }
+
+    fn array<const N: usize>(&self, index: usize) -> Result<[u8; N]> {
+        self.0[index].try_into().map_err(|_| Error::Input)
+    }
+
+    fn number(&self, index: usize) -> Result<u64> {
+        Ok(u64::from_be_bytes(self.array(index)?))
+    }
+
+    fn flag(&self, index: usize) -> Result<bool> {
+        match self.0[index] {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err(Error::Input),
+        }
+    }
+
+    fn peer(&self, index: usize) -> Result<Peer> {
+        Ok(Peer { account_id: self.0[index].to_vec(), device_id: self.array(index + 1)? })
+    }
+
+    /// A field that holds a frame of items.
+    fn list(&self, index: usize) -> Result<Vec<&'a [u8]>> {
+        unframe(self.0[index])
+    }
+
+    /// Two fields that are both empty, or an encoding and its signature.
+    fn signed(&self, index: usize) -> Option<(&'a [u8], &'a [u8])> {
+        (!self.0[index].is_empty()).then_some((self.0[index], self.0[index + 1]))
+    }
+}
+
+#[derive(Default)]
+struct Results(Vec<Vec<u8>>);
+
+impl Results {
+    fn bytes(mut self, value: &[u8]) -> Self {
+        self.0.push(value.to_vec());
+        self
+    }
+
+    fn number(self, value: u64) -> Self {
+        self.bytes(&value.to_be_bytes())
+    }
+
+    fn flag(self, value: bool) -> Self {
+        self.bytes(&[u8::from(value)])
+    }
+
+    fn published(self, value: Option<&Published>) -> Self {
+        match value {
+            Some(published) => self.bytes(&published.encoded).bytes(&published.signature),
+            None => self.bytes(&[]).bytes(&[]),
+        }
+    }
+
+    fn finish(self) -> Vec<u8> {
+        frame(&self.0.iter().map(|part| &part[..]).collect::<Vec<_>>())
+    }
+}
+
+fn list(items: &[Vec<u8>]) -> Vec<u8> {
+    frame(&items.iter().map(|item| &item[..]).collect::<Vec<_>>())
+}
+
+fn peers(peers: &[Peer]) -> Vec<u8> {
+    list(&peers.iter().map(|peer| frame(&[&peer.account_id, &peer.device_id])).collect::<Vec<_>>())
+}
+
+fn packets(packets: &[(Peer, Vec<u8>)]) -> Vec<u8> {
+    list(&packets.iter().map(|(peer, packet)| frame(&[&peer.account_id, &peer.device_id, packet])).collect::<Vec<_>>())
+}
+
+fn actions(actions: &[Action]) -> Vec<u8> {
+    list(
+        &actions
+            .iter()
+            .map(|action| match action {
+                Action::FetchList(account_id) => frame(&[&[1], account_id]),
+                Action::FetchKeys(peer) => frame(&[&[2], &peer.account_id, &peer.device_id]),
+                Action::Alert(reason) => frame(&[&[3], reason]),
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn hashes(data: &[u8]) -> Result<Vec<Hash>> {
+    if data.len() % 32 != 0 {
+        return Err(Error::Input);
+    }
+    Ok(data.chunks_exact(32).map(|chunk| chunk.try_into().expect("32 bytes")).collect())
+}
+
+fn entries(items: Vec<&[u8]>) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    items
+        .into_iter()
+        .map(|item| {
+            let parts = unframe(item)?;
+            match parts[..] {
+                [entry, signed] => Ok((entry.to_vec(), signed.to_vec())),
+                _ => Err(Error::Input),
+            }
+        })
+        .collect()
+}
+
+/// last event, map root, inclusion path, map value, left, right, ancestors.
+fn account_proof(data: &[u8]) -> Result<AccountProof> {
+    let fields = Arguments::parse(data, 7)?;
+    let mut ancestors = Vec::new();
+    for item in fields.list(6)? {
+        let parts = Arguments::parse(item, 4)?;
+        ancestors.push(Ancestor { key: parts.array(0)?, value: parts.array(1)?, sibling: parts.array(2)?, right: parts.flag(3)? });
+    }
+    Ok(AccountProof { last_event: fields.array(0)?, map_root: fields.array(1)?, inclusion: hashes(fields.bytes(2))?, map: MapProof { value: fields.array(3)?, left: fields.array(4)?, right: fields.array(5)?, ancestors } })
+}
+
+fn roots(data: &[u8]) -> Result<Vec<Vec<u8>>> {
+    Ok(unframe(data)?.into_iter().map(<[u8]>::to_vec).collect())
+}
+
+fn text(bytes: &[u8]) -> Result<&str> {
+    core::str::from_utf8(bytes).map_err(|_| Error::Input)
+}
+
+fn open_store(arguments: &Arguments) -> Result<Store> {
+    let key: [u8; 32] = arguments.array(1)?;
+    if arguments.bytes(3).len() < 32 {
+        return Err(Error::Input);
+    }
+    Store::open(Path::new(text(arguments.bytes(0))?), &key, arguments.number(2)?, random::system(arguments.bytes(3)))
+}
+
+fn stateless(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
+    let run = || -> Result<Vec<u8>> {
+        match operation {
+            op::IDENTITY_KEY_ID => {
+                let a = Arguments::parse(input, 1)?;
+                Ok(Results::default().bytes(&signature::identity_key_id(a.bytes(0))?).finish())
+            }
+            op::VERIFY_SIGNATURE => {
+                let a = Arguments::parse(input, 4)?;
+                Ok(Results::default().flag(signature::verify(a.bytes(0), a.bytes(1), a.bytes(2), a.bytes(3))).finish())
+            }
+            op::VERIFICATION_CODE => {
+                let a = Arguments::parse(input, 2)?;
+                Ok(Results::default().bytes(verification_code(&a.array(0)?, &a.array(1)?).as_bytes()).finish())
+            }
+            op::POLICY_ACCEPT => {
+                let a = Arguments::parse(input, 4)?;
+                let held = u32::try_from(a.number(2)?).map_err(|_| Error::Input)?;
+                let policy = policy::accept(a.bytes(0), &roots(a.bytes(1))?, held, a.number(3)?)?;
+                Ok(Results::default().bytes(&policy.encode()?).number(u64::from(policy.serial)).number(policy.expires).finish())
+            }
+            op::CHECKPOINT_VERIFY => {
+                let a = Arguments::parse(input, 3)?;
+                let verified = checkpoint::verify(a.bytes(0), &Policy::decode(a.bytes(1))?, a.number(2)?)?;
+                Ok(Results::default().bytes(verified.origin.as_bytes()).number(verified.size).bytes(&verified.root).finish())
+            }
+            op::DEVICE_LIST_VERIFY => {
+                let a = Arguments::parse(input, 1)?;
+                let mut held: Option<DeviceList> = None;
+                for (entry, signed) in entries(a.list(0)?)? {
+                    match &mut held {
+                        None => held = Some(DeviceList::start(&entry, &signed, None).or_else(|_| DeviceList::start_first_seen(&entry, &signed))?),
+                        Some(list) => list.apply(&entry, &signed)?,
+                    }
+                }
+                let held = held.ok_or(Error::Input)?;
+                let members: Vec<Vec<u8>> = held.active.iter().map(|member| frame(&[&member.device_id, &member.identity])).collect();
+                Ok(Results::default().number(u64::from(held.era)).number(u64::from(held.seq)).bytes(&held.head).bytes(&held.genesis).bytes(&list(&members)).finish())
+            }
+            _ => Err(Error::Input),
+        }
+    };
+    matches!(operation, 1..=99).then(run)
+}
+
+/// Runs one operation. An error leaves the session as it was.
+pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u8>> {
+    if let Some(result) = stateless(operation, input) {
+        return result;
+    }
+    match operation {
+        op::CREATE => {
+            // path, storage key, known generation, device secret, account, time, era,
+            // head of the previous era
+            let a = Arguments::parse(input, 8)?;
+            let store = open_store(&a)?;
+            let era = u32::try_from(a.number(6)?).map_err(|_| Error::Input)?;
+            let (mut client, entry, maintenance) = Client::create(store, a.bytes(4), random::system(a.bytes(3)), a.number(5)?, era, a.array(7)?)?;
+            let result = Results::default().bytes(&client.peer().device_id).bytes(&entry.encoded).bytes(&entry.signature).published(maintenance.setup_key.as_ref()).published(maintenance.receive_key.as_ref()).number(client.device().generation());
+            session.client = Some(client);
+            return Ok(result.finish());
+        }
+        op::JOIN => {
+            // path, storage key, known generation, device secret, account, time
+            let a = Arguments::parse(input, 6)?;
+            let store = open_store(&a)?;
+            let (mut client, identity, maintenance) = Client::join(store, a.bytes(4), random::system(a.bytes(3)), a.number(5)?)?;
+            let result = Results::default().bytes(&client.peer().device_id).bytes(&identity).published(maintenance.setup_key.as_ref()).published(maintenance.receive_key.as_ref()).number(client.device().generation());
+            session.client = Some(client);
+            return Ok(result.finish());
+        }
+        op::OPEN => {
+            // path, storage key, known generation, device secret, account, device
+            let a = Arguments::parse(input, 6)?;
+            let store = open_store(&a)?;
+            let mut client = Client::open(store, a.bytes(4), &a.array(5)?, random::system(a.bytes(3)))?;
+            let result = Results::default().flag(client.device().restored()).number(client.device().generation());
+            session.client = Some(client);
+            return Ok(result.finish());
+        }
+        op::CLOSE => {
+            Arguments::parse(input, 0)?;
+            session.client = None;
+            return Ok(Vec::new());
+        }
+        op::FILE_ENCRYPT => {
+            // data, file identifier, salt, file key
+            let a = Arguments::parse(input, 4)?;
+            let header = files::header(&a.array(1)?, &a.array(2)?);
+            let encrypted = files::encrypt(&a.array(3)?, &header, a.bytes(0))?;
+            return Ok(Results::default().bytes(&header).bytes(&encrypted.commitment).bytes(&list(&encrypted.chunks)).bytes(&encrypted.chunk_list).bytes(&encrypted.file_hash).finish());
+        }
+        op::FILE_DECRYPT => {
+            // file key, header, commitment, chunks, chunk list, expected file hash
+            let a = Arguments::parse(input, 6)?;
+            let chunks: Vec<Vec<u8>> = a.list(3)?.into_iter().map(<[u8]>::to_vec).collect();
+            let data = files::decrypt(&a.array(0)?, &a.array(1)?, a.bytes(2), &chunks, a.bytes(4), a.bytes(5))?;
+            return Ok(Results::default().bytes(&data).finish());
+        }
+        _ => {}
+    }
+
+    let client = session.client.as_mut().ok_or(Error::State)?;
+    let out = Results::default();
+    let out = match operation {
+        op::STATE => {
+            Arguments::parse(input, 0)?;
+            let peer = client.peer();
+            let identity = client.identity_public_key()?;
+            out.number(client.device().generation()).flag(client.device().restored()).bytes(&peer.account_id).bytes(&peer.device_id).bytes(&identity)
+        }
+        op::MAINTENANCE => {
+            let a = Arguments::parse(input, 2)?;
+            let due = client.maintenance(a.number(0)?, a.flag(1)?)?;
+            out.published(due.receive_key.as_ref()).published(due.setup_key.as_ref()).flag(due.rotate_history).flag(due.policy_expired).number(client.device().generation())
+        }
+        op::ACCEPT_POLICY => {
+            let a = Arguments::parse(input, 3)?;
+            out.number(client.accept_policy(a.bytes(0), &roots(a.bytes(1))?, a.number(2)?)?)
+        }
+        op::ACCEPT_CHECKPOINT => {
+            let a = Arguments::parse(input, 3)?;
+            out.number(client.accept_checkpoint(a.bytes(0), &hashes(a.bytes(1))?, a.number(2)?)?)
+        }
+        op::ACCEPT_LIST => {
+            // account, entries, proof or empty
+            let a = Arguments::parse(input, 3)?;
+            let proof = if a.bytes(2).is_empty() { None } else { Some(account_proof(a.bytes(2))?) };
+            let change = client.accept_list(a.bytes(0), &entries(a.list(1)?)?, proof.as_ref())?;
+            out.flag(change.new_era).bytes(&change.added.concat()).bytes(&change.removed.concat()).number(client.device().generation())
+        }
+        op::ACCEPT_KEYS => {
+            // account, device, setup key and signature, receive key and signature, time
+            let a = Arguments::parse(input, 7)?;
+            out.number(client.accept_keys(&a.peer(0)?, a.signed(2), a.signed(4), a.number(6)?)?)
+        }
+        op::RECIPIENTS => {
+            let a = Arguments::parse(input, 1)?;
+            let accounts: Vec<Vec<u8>> = a.list(0)?.into_iter().map(<[u8]>::to_vec).collect();
+            out.bytes(&peers(&client.recipients(&accounts)?))
+        }
+        op::PREPARE_SESSION => {
+            let a = Arguments::parse(input, 3)?;
+            let transcript = client.prepare_session(&a.peer(0)?, b"", a.number(2)?)?;
+            out.bytes(&transcript).number(client.device().generation())
+        }
+        op::SEND => {
+            // conversation, accounts, retention, content type, sent at, body, time
+            let a = Arguments::parse(input, 7)?;
+            let accounts: Vec<Vec<u8>> = a.list(1)?.into_iter().map(<[u8]>::to_vec).collect();
+            let retention = u8::try_from(a.number(2)?).map_err(|_| Error::Input)?;
+            let content = Content { content_type: u16::try_from(a.number(3)?).map_err(|_| Error::Input)?, sent_at: a.number(4)?, body: a.bytes(5).to_vec() };
+            let sent = client.send(a.bytes(0), &accounts, retention, &content, a.number(6)?)?;
+            let message_id = crate::message::message_id_of(&sent.object.bytes)?;
+            out.bytes(&sent.object.bytes).bytes(&sent.object.content_hash).bytes(&message_id).bytes(&packets(&sent.packets)).bytes(&peers(&sent.missing)).bytes(&sent.capsule.map(|capsule| capsule.to_vec()).unwrap_or_default()).number(sent.generation)
+        }
+        op::SEND_REMAINING => {
+            // conversation, message, devices
+            let a = Arguments::parse(input, 3)?;
+            let mut recipients = Vec::new();
+            for item in a.list(2)? {
+                recipients.push(Arguments::parse(item, 2)?.peer(0)?);
+            }
+            let (built, generation) = client.device().send_remaining(a.bytes(0), &a.array(1)?, &recipients)?;
+            out.bytes(&packets(&built)).number(generation)
+        }
+        op::ACCEPTED => {
+            let a = Arguments::parse(input, 3)?;
+            let epoch = u32::try_from(a.number(2)?).map_err(|_| Error::Input)?;
+            out.number(client.device().accepted(&a.peer(0)?, epoch)?)
+        }
+        op::RECEIVE => {
+            // account, device, conversation, message, content hash, packet, known account,
+            // time
+            let a = Arguments::parse(input, 8)?;
+            let from = a.peer(0)?;
+            let delivery = Delivery { from: &from, conversation_id: a.bytes(2), message_id: &a.array(3)?, content_hash: &a.array(4)?, packet: a.bytes(5) };
+            let inbound = client.receive(&delivery, a.flag(6)?, a.number(7)?)?;
+            out.number(u64::from(inbound.incoming.content_key.retention)).bytes(&inbound.incoming.capsule.map(|capsule| capsule.to_vec()).unwrap_or_default()).flag(inbound.incoming.new).number(inbound.incoming.generation).bytes(&actions(&inbound.actions))
+        }
+        op::RECEIVE_DETACHED => {
+            let a = Arguments::parse(input, 4)?;
+            let (notice, raised) = client.receive_detached(&a.peer(0)?, a.bytes(2), a.number(3)?)?;
+            let (code, extra): (u64, Vec<u8>) = match notice {
+                Notice::Nothing => (0, Vec::new()),
+                Notice::SessionDropped => (1, Vec::new()),
+                Notice::LinkOffer => (2, Vec::new()),
+                Notice::LinkAccept(transcript) => (3, transcript.to_vec()),
+                Notice::HistoryKey => (4, Vec::new()),
+            };
+            out.number(code).bytes(&extra).bytes(&actions(&raised)).number(client.device().generation())
+        }
+        op::RETRY => {
+            let a = Arguments::parse(input, 4)?;
+            let opened = client.retry(&a.peer(0)?, a.bytes(2), a.number(3)?)?;
+            let items: Vec<Vec<u8>> = opened.iter().map(|(conversation, message_id, incoming)| frame(&[conversation, message_id, &incoming.content_key.content_hash, &[incoming.content_key.retention], &incoming.capsule.map(|capsule| capsule.to_vec()).unwrap_or_default()])).collect();
+            out.bytes(&list(&items)).number(client.device().generation())
+        }
+        op::READ => {
+            // object, conversation, message, account, device
+            let a = Arguments::parse(input, 5)?;
+            let content = client.device().read(a.bytes(0), a.bytes(1), &a.array(2)?, &a.peer(3)?)?;
+            out.number(u64::from(content.content_type)).number(content.sent_at).bytes(&content.body)
+        }
+        op::READ_HISTORY => {
+            // object, capsule, conversation, message, account, device
+            let a = Arguments::parse(input, 6)?;
+            let content = client.device().read_history(a.bytes(0), &a.array(1)?, a.bytes(2), &a.array(3)?, &a.peer(4)?)?;
+            out.number(u64::from(content.content_type)).number(content.sent_at).bytes(&content.body)
+        }
+        op::LATE_CAPSULE => {
+            let a = Arguments::parse(input, 4)?;
+            let capsule = client.device().late_capsule(a.bytes(0), &a.array(1)?, &a.peer(2)?)?;
+            out.bytes(&capsule.map(|capsule| capsule.to_vec()).unwrap_or_default()).number(client.device().generation())
+        }
+        op::FORGET => {
+            let a = Arguments::parse(input, 4)?;
+            out.number(client.device().forget(a.bytes(0), &a.array(1)?, &a.peer(2)?)?)
+        }
+        op::LINK_CODE => {
+            // time, 32 random bytes from the caller's own source are not needed: the core
+            // draws the secret
+            let a = Arguments::parse(input, 2)?;
+            let secret: [u8; 32] = a.array(1)?;
+            let peer = client.peer();
+            let code = LinkCode { account_id: peer.account_id, device_id: peer.device_id, identity_key_id: signature::identity_key_id(&client.identity_public_key()?)?, secret: Zeroizing::new(secret), expires: a.number(0)? + CODE_LIFETIME };
+            out.bytes(&code.encode()?)
+        }
+        op::LINK_OFFER => {
+            // scanned code, identity key, setup key and signature of the new device, time
+            let a = Arguments::parse(input, 5)?;
+            let now = a.number(4)?;
+            let code = LinkCode::decode(a.bytes(0), now)?;
+            let (packet, transcript) = client.link_offer(&code, a.bytes(1), (a.bytes(2), a.bytes(3)), now)?;
+            out.bytes(&code.account_id).bytes(&code.device_id).bytes(&packet).bytes(&transcript).number(client.device().generation())
+        }
+        op::LINK_ACCEPT => {
+            // account, device, offer, secret, entries, setup key and signature of the
+            // offering device, time
+            let a = Arguments::parse(input, 8)?;
+            let (packet, digits) = client.link_accept(&a.peer(0)?, a.bytes(2), &a.array(3)?, &entries(a.list(4)?)?, (a.bytes(5), a.bytes(6)), a.number(7)?)?;
+            out.bytes(&packet).number(u64::from(digits)).number(client.device().generation())
+        }
+        op::LINK_DIGITS => {
+            // account, device, answer, scanned code, identity key, transcript of the offer,
+            // time
+            let a = Arguments::parse(input, 7)?;
+            let now = a.number(6)?;
+            let code = LinkCode::decode(a.bytes(3), now)?;
+            let digits = client.link_digits(&a.peer(0)?, a.bytes(2), &code, a.bytes(4), &a.array(5)?, now)?;
+            out.number(u64::from(digits)).number(client.device().generation())
+        }
+        op::LINK_FINISH => {
+            let a = Arguments::parse(input, 4)?;
+            let (entry, packet) = client.link_finish(&a.peer(0)?, a.bytes(2), a.number(3)?)?;
+            out.bytes(&entry.encoded).bytes(&entry.signature).bytes(&packet).number(client.device().generation())
+        }
+        op::REMOVE_DEVICE => {
+            let a = Arguments::parse(input, 2)?;
+            let entry = client.remove_device(a.array(0)?, a.number(1)?)?;
+            out.bytes(&entry.encoded).bytes(&entry.signature).number(client.device().generation())
+        }
+        op::ROTATE_HISTORY => {
+            Arguments::parse(input, 0)?;
+            let rotation = client.rotate_history()?;
+            out.bytes(&packets(&rotation.packets)).number(u64::from(rotation.new_epoch)).bytes(&rotation.check).bytes(&rotation.link).number(client.device().generation())
+        }
+        op::CONFIRM_HISTORY => {
+            let a = Arguments::parse(input, 3)?;
+            let epoch = u32::try_from(a.number(0)?).map_err(|_| Error::Input)?;
+            out.number(client.confirm_history(epoch, &a.array(1)?, a.number(2)?)?)
+        }
+        op::ALERTED => {
+            Arguments::parse(input, 0)?;
+            out.bytes(&client.alerted()?.unwrap_or_default())
+        }
+        op::CLEAR_ALERT => {
+            Arguments::parse(input, 0)?;
+            out.number(client.clear_alert()?)
+        }
+        op::RECOVER_FROM_RESTORE => {
+            Arguments::parse(input, 0)?;
+            let dropped = client.recover_from_restore()?;
+            out.bytes(&peers(&dropped)).number(client.device().generation())
+        }
+        op::CHECK_OWN_ACCOUNT => {
+            let a = Arguments::parse(input, 1)?;
+            client.check_own_account(&account_proof(a.bytes(0))?)?;
+            out
+        }
+        op::ASK_FOR_SESSION => {
+            let a = Arguments::parse(input, 4)?;
+            let packet = client.ask_for_session(&a.peer(0)?, a.array(2)?, a.number(3)?)?;
+            out.bytes(&packet.unwrap_or_default()).number(client.device().generation())
+        }
+        _ => return Err(Error::Input),
+    };
+    Ok(out.finish())
+}
