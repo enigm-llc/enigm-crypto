@@ -48,6 +48,7 @@ fn authority(now: u64) -> Result<Vec<u8>> {
         witnesses: (0..3u8).map(|index| Ok(Witness { name: format!("w{index}.example").into_bytes(), operator: index, signature_type: WITNESS_ED25519, key: enigm_crypto_native::ed25519_public_key(&witness_seed(index)).map_err(|_| Error::Input)?.to_vec() })).collect::<Result<Vec<_>>>()?,
         witness_quorum: 2,
         witness_quorum_pq: 0,
+        witness_quorum_both: 0,
     };
     let encoded = policy.encode()?;
     let signatures = (0..2usize).map(|index| Ok((index as u8, root::sign(&keys[index], &roots[index], policy::PURPOSE, &encoded, &[9; 32])?))).collect::<Result<Vec<_>>>()?;

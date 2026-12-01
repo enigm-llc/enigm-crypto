@@ -118,6 +118,7 @@ fn policy(log: &Log) -> Policy {
         witnesses: cosigners().iter().map(|cosigner| Witness { name: cosigner.name.as_bytes().to_vec(), operator: cosigner.operator, signature_type: cosigner.signature_type, key: cosigner.public_key() }).collect(),
         witness_quorum: 3,
         witness_quorum_pq: 1,
+        witness_quorum_both: 0,
     }
 }
 
@@ -263,4 +264,29 @@ fn cosignatures_of_real_witnesses_verify() {
     let altered = text.replacen(&format!("\n{size}\n"), &format!("\n{}\n", size + 1), 1);
     let parsed = Note::parse(altered.as_bytes()).unwrap();
     assert_eq!(checkpoint::cosigners(&parsed, &policy).err(), Some(Error::Rejected));
+}
+
+#[test]
+fn a_policy_can_require_both_cosignatures_and_nothing_less_passes() {
+    let (log, witnesses, checkpoint) = (log(), cosigners(), sample());
+    let mut policy = policy(&log);
+    // Operator 1 has a post-quantum witness and a classical one. Both are required.
+    policy.witness_quorum = 1;
+    policy.witness_quorum_pq = 1;
+    policy.witness_quorum_both = 1;
+    let line = |index: usize| witnesses[index].cosign(&checkpoint, SECONDS);
+
+    let both = note(&checkpoint, &[log.sign(&checkpoint), line(0), line(1)]);
+    assert_eq!(checkpoint::verify(&both, &policy, NOW).unwrap(), checkpoint);
+    // The classical cosignature alone, even with every other operator's: refused, not
+    // accepted at a lower level.
+    let classical_only = note(&checkpoint, &[log.sign(&checkpoint), line(1), line(2), line(3)]);
+    assert_eq!(checkpoint::verify(&classical_only, &policy, NOW), Err(Error::Rejected));
+    let post_quantum_only = note(&checkpoint, &[log.sign(&checkpoint), line(0), line(4)]);
+    assert_eq!(checkpoint::verify(&post_quantum_only, &policy, NOW), Err(Error::Rejected));
+    // A post-quantum cosignature that does not verify condemns the note even though the
+    // classical one is good.
+    let other = Checkpoint { size: 43, ..sample() };
+    let forged = note(&checkpoint, &[log.sign(&checkpoint), witnesses[0].cosign(&other, SECONDS), line(1)]);
+    assert_eq!(checkpoint::verify(&forged, &policy, NOW), Err(Error::Rejected));
 }

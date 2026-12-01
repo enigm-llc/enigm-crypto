@@ -185,6 +185,7 @@ fn policies_and_notes() {
         witnesses: vec![Witness { name: b"a".to_vec(), operator: 1, signature_type: 6, key: vec![1; 1312] }, Witness { name: b"b".to_vec(), operator: 2, signature_type: 4, key: vec![2; 32] }],
         witness_quorum: 2,
         witness_quorum_pq: 1,
+        witness_quorum_both: 0,
     };
     let encoded = policy.encode().unwrap();
     hammer("policy", &encoded, &|data| Policy::decode(data).ok().map(|policy| policy.encode().unwrap()));

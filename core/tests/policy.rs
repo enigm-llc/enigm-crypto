@@ -56,6 +56,7 @@ fn sample(serial: u32) -> Policy {
         ],
         witness_quorum: 3,
         witness_quorum_pq: 1,
+        witness_quorum_both: 0,
     }
 }
 
@@ -196,4 +197,41 @@ fn slh_dsa_matches_the_official_vectors() {
         let verified = root::slh_dsa_verify(&hex(&test["pk"]), &hex(&test["message"]), &hex(&test["context"]), &hex(&test["signature"]));
         assert_eq!(verified, test["testPassed"].as_bool().unwrap(), "case {}: {}", test["tcId"], test["reason"]);
     }
+}
+
+#[test]
+fn both_cosignatures_can_be_required_from_every_operator() {
+    // Three operators, each with a classical and a post-quantum witness.
+    let mut policy = sample(5);
+    policy.witnesses = vec![
+        witness("a-ed", 1, WITNESS_ED25519),
+        witness("a-pq", 1, WITNESS_ML_DSA_44),
+        witness("b-ed", 2, WITNESS_ED25519),
+        witness("b-pq", 2, WITNESS_ML_DSA_44),
+        witness("c-ed", 3, WITNESS_ED25519),
+        witness("c-pq", 3, WITNESS_ML_DSA_44),
+    ];
+    policy.witness_quorum = 2;
+    policy.witness_quorum_pq = 2;
+    policy.witness_quorum_both = 2;
+    assert_eq!(Policy::decode(&policy.encode().unwrap()).unwrap(), policy);
+
+    // Both cosignatures from two operators.
+    assert!(policy.quorum_met(&[0, 1, 2, 3]));
+    assert!(policy.quorum_met(&[2, 3, 4, 5]));
+    // Only the classical ones, from all three: no fallback.
+    assert!(!policy.quorum_met(&[0, 2, 4]));
+    // Only the post-quantum ones, from all three.
+    assert!(!policy.quorum_met(&[1, 3, 5]));
+    // Classical from two operators and post-quantum from two others: one operator has both.
+    assert!(!policy.quorum_met(&[0, 2, 3, 5]));
+    // Both from one operator and one of each from the others.
+    assert!(!policy.quorum_met(&[0, 1, 2, 5]));
+
+    // A policy cannot require both from more operators than can give both.
+    let mut impossible = sample(5);
+    impossible.witness_quorum_both = 1;
+    assert!(impossible.encode().is_ok());
+    impossible.witness_quorum_both = 2;
+    assert_eq!(impossible.encode().err(), Some(Error::Input));
 }

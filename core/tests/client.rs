@@ -90,6 +90,7 @@ fn authority() -> &'static Authority {
             witnesses: (0..3u8).map(|index| Witness { name: format!("w{index}.example").into_bytes(), operator: index, signature_type: WITNESS_ED25519, key: enigm_crypto_native::ed25519_public_key(&witness_seed(index)).unwrap().to_vec() }).collect(),
             witness_quorum: 2,
             witness_quorum_pq: 0,
+        witness_quorum_both: 0,
         };
         // A later policy that retires the only suite for writing.
         let retired = Policy { serial: 2, write_suites: vec![2], read_suites: vec![1, 2], ..current.clone() };

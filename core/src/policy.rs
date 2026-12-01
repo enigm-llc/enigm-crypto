@@ -61,6 +61,10 @@ pub struct Policy {
     pub witness_quorum: u8,
     /// Of those, how many with a post-quantum algorithm.
     pub witness_quorum_pq: u8,
+    /// Of those, how many with both a classical and a post-quantum cosignature. With this
+    /// equal to the quorum, a checkpoint needs both from every operator it counts, and
+    /// neither algorithm alone is enough.
+    pub witness_quorum_both: u8,
 }
 
 fn check_suites(suites: &[u16], max: usize) -> Result<()> {
@@ -103,8 +107,15 @@ impl Policy {
         });
         let witnesses = self.witnesses.iter().all(|witness| witness.name.len() <= NAME_MAX && !witness.key.is_empty() && witness.key.len() <= WITNESS_KEY_MAX);
         let distinct = self.witnesses.iter().enumerate().all(|(index, witness)| self.witnesses[..index].iter().all(|other| other.key != witness.key));
-        let pq_operators = self.operators().iter().filter(|operator| self.witnesses.iter().any(|witness| witness.operator == **operator && witness.signature_type == WITNESS_ML_DSA_44)).count();
-        let quorum = self.witness_quorum >= 1 && usize::from(self.witness_quorum) <= self.operators().len() && self.witness_quorum_pq <= self.witness_quorum && usize::from(self.witness_quorum_pq) <= pq_operators;
+        let has = |operator: &u8, signature_type: u8| self.witnesses.iter().any(|witness| witness.operator == *operator && witness.signature_type == signature_type);
+        let pq_operators = self.operators().iter().filter(|operator| has(operator, WITNESS_ML_DSA_44)).count();
+        let both_operators = self.operators().iter().filter(|operator| has(operator, WITNESS_ML_DSA_44) && has(operator, WITNESS_ED25519)).count();
+        let quorum = self.witness_quorum >= 1
+            && usize::from(self.witness_quorum) <= self.operators().len()
+            && self.witness_quorum_pq <= self.witness_quorum
+            && usize::from(self.witness_quorum_pq) <= pq_operators
+            && self.witness_quorum_both <= self.witness_quorum
+            && usize::from(self.witness_quorum_both) <= both_operators;
         if span > 0 && span <= LIFETIME && lists && readable && log_keys && witnesses && distinct && quorum {
             Ok(())
         } else {
@@ -138,6 +149,7 @@ impl Policy {
         }
         out.push(self.witness_quorum);
         out.push(self.witness_quorum_pq);
+        out.push(self.witness_quorum_both);
         Ok(out)
     }
 
@@ -161,7 +173,7 @@ impl Policy {
         for _ in 0..reader.u8()? {
             witnesses.push(Witness { name: reader.vec(0, NAME_MAX)?.to_vec(), operator: reader.u8()?, signature_type: reader.u8()?, key: reader.vec(1, WITNESS_KEY_MAX)?.to_vec() });
         }
-        let policy = Self { serial, issued, expires, write_suites, read_suites, min_protocol_version, deep_step_days, log_keys, witnesses, witness_quorum: reader.u8()?, witness_quorum_pq: reader.u8()? };
+        let policy = Self { serial, issued, expires, write_suites, read_suites, min_protocol_version, deep_step_days, log_keys, witnesses, witness_quorum: reader.u8()?, witness_quorum_pq: reader.u8()?, witness_quorum_both: reader.u8()? };
         reader.finish()?;
         policy.check()?;
         Ok(policy)
@@ -183,23 +195,23 @@ impl Policy {
 
     /// Whether the witnesses at these positions of the list, whose cosignatures the caller
     /// has verified, make a quorum. An operator counts once however many of its witnesses
-    /// signed, and a witness of an unknown type counts for nothing.
+    /// signed, and a witness of an unknown type counts for nothing. The three thresholds
+    /// are all required: nothing falls back to fewer or weaker cosignatures.
     pub fn quorum_met(&self, cosigned: &[usize]) -> bool {
-        let mut operators = Vec::new();
-        let mut pq_operators = Vec::new();
+        let (mut classical, mut post_quantum): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
         for witness in cosigned.iter().filter_map(|index| self.witnesses.get(*index)) {
-            let post_quantum = witness.signature_type == WITNESS_ML_DSA_44;
-            if !post_quantum && witness.signature_type != WITNESS_ED25519 {
-                continue;
-            }
+            let operators = match witness.signature_type {
+                WITNESS_ED25519 => &mut classical,
+                WITNESS_ML_DSA_44 => &mut post_quantum,
+                _ => continue,
+            };
             if !operators.contains(&witness.operator) {
                 operators.push(witness.operator);
             }
-            if post_quantum && !pq_operators.contains(&witness.operator) {
-                pq_operators.push(witness.operator);
-            }
         }
-        operators.len() >= usize::from(self.witness_quorum) && pq_operators.len() >= usize::from(self.witness_quorum_pq)
+        let both = classical.iter().filter(|operator| post_quantum.contains(operator)).count();
+        let any = classical.len() + post_quantum.len() - both;
+        any >= usize::from(self.witness_quorum) && post_quantum.len() >= usize::from(self.witness_quorum_pq) && both >= usize::from(self.witness_quorum_both)
     }
 }
 

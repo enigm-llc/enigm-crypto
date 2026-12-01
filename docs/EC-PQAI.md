@@ -1291,6 +1291,8 @@ struct {
     u8     witness_quorum;         # number of operators
     u8     witness_quorum_pq;      # of those, how many must have cosigned
                                    # with a post-quantum algorithm
+    u8     witness_quorum_both;    # of those, how many must have cosigned
+                                   # with both kinds
 } Policy;
 
 struct {
@@ -1316,8 +1318,18 @@ The quorum counts operators, not keys. An operator has witnessed a
 checkpoint if any one of its witnesses has cosigned it, as a group with
 threshold `any` in the C2SP log policy format; several cosignatures from
 one operator count once. `witness_quorum` MUST NOT exceed the number of
-distinct operators, and `witness_quorum_pq` MUST NOT exceed
-`witness_quorum`.
+distinct operators, and `witness_quorum_pq` and `witness_quorum_both` MUST
+NOT exceed `witness_quorum` or what the listed witnesses can provide.
+
+An operator that runs a classical and a post-quantum witness is listed with
+both, under one operator number. `witness_quorum_both` counts the operators
+from which a valid Ed25519 cosignature and a valid ML-DSA-44 cosignature are
+both present. Set equal to the quorum, it makes every counted operator sign
+twice, so that neither algorithm alone is enough to forge a quorum. The
+three thresholds are all required. A checkpoint that misses one is
+rejected; a client never accepts it at a lower level, and a cosignature of
+a listed key that fails to verify condemns the checkpoint whatever else it
+carries.
 
 Two quorums of q operators out of n share at least 2q - n operators. A log
 can show two different histories, each with a valid quorum, only if every
