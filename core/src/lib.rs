@@ -12,6 +12,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod checkpoint;
 pub mod content;
 pub mod device;
 pub mod devices;
