@@ -1045,8 +1045,16 @@ Contacts see that a device was added.
 
 ### 11.2 Removing a device
 
-Any active device appends a `remove` entry. The removing device deletes its
-sessions with the removed one and rotates the history key. Other devices and
+Only a device of the account can remove a device: any active device
+appends a `remove` entry. A removal asked for elsewhere, such as the
+account's web console, is carried out in two parts. The service stops
+serving the device at once, so that it receives nothing more. The entry is
+appended by the next device of the account that comes online, which is
+told that a removal is pending. Until then senders still encrypt to the
+device, and nothing is delivered to it.
+
+The removing device deletes its sessions with the removed one and rotates
+the history key. Other devices and
 contacts stop sending to the removed device when they apply the entry.
 
 Logging out does not remove a device: its keys stay sealed on it and it
@@ -1059,25 +1067,46 @@ Entering the reverse PIN destroys the device's history keys and sessions. If
 it was the account's only device, the history on the service can no longer
 be read.
 
-### 11.4 Starting from zero
+### 11.4 Emptying the account and starting from zero
 
-Starting from zero erases the account's messages and attachments on the
-service and gives the account new keys. It keeps the account itself,
-contacts, profile, subscriptions and settings.
+These are two operations. Both erase the account's messages and attachments
+and keep the account itself, contacts, profile, subscriptions and settings.
+They differ in what happens to devices and keys.
+
+**Emptying the account** keeps the devices and their keys. It is what a user
+does to remove their communications, from a device, from the account's web
+console, or through a contact they authorised to do it.
+
+1. The service erases the account's objects, packets, capsules and history
+   links, and confirms it. A request that does not come from a device of
+   the account needs whatever the service requires for that action; it
+   needs no device key, because it gives access to nothing.
+2. A device of the account rotates the history key (section 10.3) without
+   publishing a link to the previous one.
+3. Every device erases the content keys and history keys it held from
+   before, when it learns that the account was emptied.
+
+The device list, the identities and the sessions do not change. Contacts
+see nothing: there is no change of keys and verification (section 6.5)
+stays as it was.
+
+**Starting from zero** gives the account new keys. It is for an account
+none of whose devices can be used any more: the user signs in on a device
+that has no keys and cannot be linked from another.
 
 1. The service erases the account's communications and confirms it.
-2. The device destroys its sessions and history keys.
-3. A new era begins: the device generates a new identity and appends entry 0
+2. A new era begins: the device generates a new identity and appends entry 0
    of era + 1, with `previous_era_head` set to the last entry of the old
    era. History starts again at epoch 1 with a new key.
-4. The other devices of the old era are no longer part of the account. Each
+3. The devices of the old era are no longer part of the account. Each
    erases its keys when it learns of the new era, unless it rejects it as
    described below.
 
-A request from a device that is active in the current era takes effect at
-once. A request from any other device waits 14 days from the moment it is
-made. During the wait every device of the account is notified and any of
-them can cancel; the account can use everything except messaging.
+A request to start from zero from a device that is active in the current
+era takes effect at once. A request from any other device waits 14 days from
+the moment it is made. During the wait every device of the account is
+notified and any of them can cancel; the account can use everything except
+messaging.
 
 Contacts see a new era as a change of keys and lose the verified state of
 section 6.5. A new era is not signed by the old one, so contacts cannot tell
