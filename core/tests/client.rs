@@ -579,8 +579,7 @@ fn a_device_is_linked_and_follows_a_history_rotation() {
     let (mut tablet, tablet_identity, maintenance) = Client::join(store, &account, random(5001), NOW).unwrap();
     tablet.accept_policy(&authority().policy, &authority().roots, NOW).unwrap();
     let tablet_setup_key = maintenance.setup_key.unwrap();
-    let secret = [0x5e; 32];
-    let shown = LinkCode { account_id: account.clone(), device_id: tablet.peer().device_id, identity_key_id: signature::identity_key_id(&tablet_identity).unwrap(), secret: Zeroizing::new(secret), expires: NOW + CODE_LIFETIME }.encode().unwrap();
+    let shown = tablet.link_code(NOW).unwrap();
 
     // The phone scans it, checks the pending registration and makes the offer.
     let code = LinkCode::decode(&shown, NOW).unwrap();
@@ -590,8 +589,20 @@ fn a_device_is_linked_and_follows_a_history_rotation() {
     assert_eq!(phone.client.link_offer(&code, &other_identity, (&tablet_setup_key.encoded, &tablet_setup_key.signature), NOW).err(), Some(Error::Rejected));
 
     // The tablet accepts with the secret it showed; both show the same digits.
-    assert!(tablet.link_accept(&phone.peer(), &offer, &[0x11; 32], &phone.entries, (&phone.setup_key.encoded, &phone.setup_key.signature), NOW).is_err());
-    let (answer, tablet_digits) = tablet.link_accept(&phone.peer(), &offer, &secret, &phone.entries, (&phone.setup_key.encoded, &phone.setup_key.signature), NOW).unwrap();
+    // An offer from someone who did not see the code: made with another secret.
+    let guess = LinkCode { account_id: account.clone(), device_id: tablet.peer().device_id, identity_key_id: code.identity_key_id, secret: Zeroizing::new([0x11; 32]), expires: code.expires };
+    let store = Store::open(&directory.0.join("intruder.db"), &STORAGE_KEY, 0, random(6000)).unwrap();
+    let (mut intruder, intruder_entry, intruder_keys) = Client::create(store, &account, random(6001), NOW, 0, [0; 64]).unwrap();
+    intruder.accept_policy(&authority().policy, &authority().roots, NOW).unwrap();
+    let (forged, _) = intruder.link_offer(&guess, &tablet_identity, (&tablet_setup_key.encoded, &tablet_setup_key.signature), NOW).unwrap();
+    let intruder_setup_key = intruder_keys.setup_key.unwrap();
+    let intruder_list = [(intruder_entry.encoded, intruder_entry.signature)];
+    assert!(tablet.link_accept(&intruder.peer(), &forged, &intruder_list, (&intruder_setup_key.encoded, &intruder_setup_key.signature), NOW).is_err());
+    // After the code has expired nothing is accepted.
+    assert_eq!(tablet.link_accept(&phone.peer(), &offer, &phone.entries, (&phone.setup_key.encoded, &phone.setup_key.signature), NOW + CODE_LIFETIME + 1).err(), Some(Error::State));
+    let (answer, tablet_digits) = tablet.link_accept(&phone.peer(), &offer, &phone.entries, (&phone.setup_key.encoded, &phone.setup_key.signature), NOW).unwrap();
+    // The code is used up.
+    assert_eq!(tablet.link_accept(&phone.peer(), &offer, &phone.entries, (&phone.setup_key.encoded, &phone.setup_key.signature), NOW).err(), Some(Error::State));
     let phone_digits = phone.client.link_digits(&tablet.peer(), &answer, &code, &tablet_identity, &offer_transcript, NOW).unwrap();
     assert_eq!(phone_digits, tablet_digits);
 
@@ -627,4 +638,40 @@ fn a_device_is_linked_and_follows_a_history_rotation() {
     assert!(tablet.ask_for_session(&phone.peer(), [9; 16], later + 60_000).unwrap().is_none());
     assert_eq!(phone.client.receive_detached(&tablet.peer(), &asked, later).unwrap().0, Notice::SessionDropped);
     assert!(!phone.client.device().has_session(&tablet.peer()).unwrap());
+}
+
+#[test]
+fn a_fraudulent_new_era_is_undone_by_a_device_of_the_old_one() {
+    let directory = Directory::new("reject-era");
+    let (mut alice, mut bob, mut log) = connected(&directory);
+    let accounts = [bob.account_id.clone()];
+    let sent = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"before"), NOW).unwrap();
+    deliver(&mut bob, &alice, &sent, NOW).unwrap();
+
+    // Someone who got into Bob's account at the service starts it from zero.
+    let old_list = bob.list();
+    let store = Store::open(&directory.0.join("thief.db"), &STORAGE_KEY, 0, random(7000)).unwrap();
+    let (thief, thief_entry, _) = Client::create(store, &bob.account_id, random(7001), NOW, 1, old_list.head).unwrap();
+    let thief_entries = vec![(thief_entry.encoded, thief_entry.signature)];
+    log.record(&thief.device_list(&bob.account_id).unwrap().unwrap());
+    alice.sync(&log, NOW);
+
+    // Alice sees a change of keys and stops sending to Bob's old device.
+    let change = alice.client.accept_list(&bob.account_id, &thief_entries, Some(&log.proof(&bob.account_id))).unwrap();
+    assert!(change.new_era);
+    assert_eq!(change.removed, vec![bob.peer().device_id]);
+    assert_eq!(alice.client.recipients(&accounts).unwrap(), vec![thief.peer()]);
+
+    // Bob's device comes back and rejects the era it did not start.
+    let thief_genesis = thief.device_list(&bob.account_id).unwrap().unwrap().genesis;
+    let reject = bob.client.reject_era(thief_genesis, NOW).unwrap();
+    bob.entries.push((reject.encoded, reject.signature));
+    log.record(&bob.list());
+    alice.sync(&log, NOW);
+    let change = alice.client.accept_list(&bob.account_id, &bob.entries[1..], Some(&log.proof(&bob.account_id))).unwrap();
+    assert!(change.era_rejected);
+    assert_eq!(change.removed, vec![thief.peer().device_id]);
+    assert_eq!(alice.client.recipients(&accounts).unwrap(), vec![bob.peer()]);
+    // The rejected era cannot be presented again.
+    assert!(alice.client.accept_list(&bob.account_id, &thief_entries, None).is_err());
 }

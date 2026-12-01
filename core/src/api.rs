@@ -12,9 +12,6 @@
 #[cfg(feature = "messaging")]
 use std::path::Path;
 
-#[cfg(feature = "messaging")]
-use zeroize::Zeroizing;
-
 use crate::checkpoint;
 use crate::devices::{verification_code, DeviceList};
 use crate::encoding::{frame, unframe};
@@ -26,7 +23,7 @@ use crate::{
     client::{Action, Client, Notice, Published},
     device::{Delivery, Peer},
     files,
-    linking::{LinkCode, CODE_LIFETIME},
+    linking::LinkCode,
     message::Content,
     random,
     store::Store,
@@ -389,7 +386,7 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             let a = Arguments::parse(input, 3)?;
             let proof = if a.bytes(2).is_empty() { None } else { Some(account_proof(a.bytes(2))?) };
             let change = client.accept_list(a.bytes(0), &entries(a.list(1)?)?, proof.as_ref())?;
-            out.flag(change.new_era).bytes(&change.added.concat()).bytes(&change.removed.concat()).number(client.device().generation())
+            out.flag(change.new_era).bytes(&change.added.concat()).bytes(&change.removed.concat()).number(client.device().generation()).flag(change.era_rejected)
         }
         op::ACCEPT_KEYS => {
             // account, device, setup key and signature, receive key and signature, time
@@ -480,13 +477,9 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             out.number(client.device().forget(a.bytes(0), &a.array(1)?, &a.peer(2)?)?)
         }
         op::LINK_CODE => {
-            // time, 32 random bytes from the caller's own source are not needed: the core
-            // draws the secret
-            let a = Arguments::parse(input, 2)?;
-            let secret: [u8; 32] = a.array(1)?;
-            let peer = client.peer();
-            let code = LinkCode { account_id: peer.account_id, device_id: peer.device_id, identity_key_id: signature::identity_key_id(&client.identity_public_key()?)?, secret: Zeroizing::new(secret), expires: a.number(0)? + CODE_LIFETIME };
-            out.bytes(&code.encode()?)
+            let a = Arguments::parse(input, 1)?;
+            let code = client.link_code(a.number(0)?)?;
+            out.bytes(&code).number(client.device().generation())
         }
         op::LINK_OFFER => {
             // scanned code, identity key, setup key and signature of the new device, time
@@ -497,10 +490,10 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             out.bytes(&code.account_id).bytes(&code.device_id).bytes(&packet).bytes(&transcript).number(client.device().generation())
         }
         op::LINK_ACCEPT => {
-            // account, device, offer, secret, entries, setup key and signature of the
-            // offering device, time
-            let a = Arguments::parse(input, 8)?;
-            let (packet, digits) = client.link_accept(&a.peer(0)?, a.bytes(2), &a.array(3)?, &entries(a.list(4)?)?, (a.bytes(5), a.bytes(6)), a.number(7)?)?;
+            // account, device, offer, entries, setup key and signature of the offering
+            // device, time
+            let a = Arguments::parse(input, 7)?;
+            let (packet, digits) = client.link_accept(&a.peer(0)?, a.bytes(2), &entries(a.list(3)?)?, (a.bytes(4), a.bytes(5)), a.number(6)?)?;
             out.bytes(&packet).number(u64::from(digits)).number(client.device().generation())
         }
         op::LINK_DIGITS => {

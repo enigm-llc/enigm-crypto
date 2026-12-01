@@ -38,6 +38,8 @@ const DEEP_STEP: u8 = 43;
 const LINKED: u8 = 44;
 const ASKED: u8 = 45;
 const HISTORY_ROTATED: u8 = 46;
+const PENDING_LINK: u8 = 47;
+const PREVIOUS_ERA: u8 = 48;
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const HOUR: u64 = 60 * 60 * 1000;
@@ -102,6 +104,9 @@ pub struct Inbound {
 pub struct ListChange {
     /// The account started from zero: its keys changed.
     pub new_era: bool,
+    /// A device of the previous era rejected the era this client held: the previous era is
+    /// current again and the rejected one was fraudulent.
+    pub era_rejected: bool,
     pub added: Vec<[u8; DEVICE_ID]>,
     pub removed: Vec<[u8; DEVICE_ID]>,
 }
@@ -402,8 +407,40 @@ impl Client {
                 }
                 Some(listed) if entry.seq == 0 && Some(entry.era) == listed.list.era.checked_add(1) => {
                     let list = DeviceList::start(encoded, signed, Some(&listed.list))?;
+                    // The era that ends is kept: one of its devices may still reject the
+                    // new one (section 11.4).
+                    let mut batch = Batch::new();
+                    batch.put(PREVIOUS_ERA, account_id, &listed.encode());
+                    self.device.write(batch)?;
                     held = Some(Listed { list, proved: None });
                     change.new_era = true;
+                }
+                Some(listed) if Some(entry.era) == listed.list.era.checked_sub(1) => {
+                    // An entry that continues the previous era.
+                    let record = self.device.record(PREVIOUS_ERA, account_id)?.ok_or(Error::Rejected)?;
+                    let mut previous = Listed::decode(&record)?;
+                    if entry.seq <= previous.list.seq {
+                        if previous.list.heads[entry.seq as usize] != entry_hash(encoded, signed) {
+                            self.alert(b"device list fork")?;
+                            return Err(Error::Rejected);
+                        }
+                        continue;
+                    }
+                    previous.list.apply(encoded, signed)?;
+                    if previous.list.rejected.contains(&listed.list.genesis) {
+                        // The era held was not started by the account. Its devices are
+                        // dropped below, as devices that are no longer in the list.
+                        previous.proved = None;
+                        *listed = previous;
+                        change.era_rejected = true;
+                        let mut batch = Batch::new();
+                        batch.delete(PREVIOUS_ERA, account_id);
+                        self.device.write(batch)?;
+                    } else {
+                        let mut batch = Batch::new();
+                        batch.put(PREVIOUS_ERA, account_id, &previous.encode());
+                        self.device.write(batch)?;
+                    }
                 }
                 Some(listed) => listed.list.apply(encoded, signed)?,
             }
@@ -471,6 +508,12 @@ impl Client {
         let published = self.append_own(device_id, EntryAction::Remove, now)?;
         self.device.drop_peer(&Peer { account_id: self.device.account_id().to_vec(), device_id })?;
         Ok(published)
+    }
+
+    /// Rejects an era of this account that this device did not start (section 11.4).
+    /// `genesis` is the hash of the first entry of that era.
+    pub fn reject_era(&mut self, genesis: [u8; 64], now: u64) -> Result<Published> {
+        self.append_own(*self.device.device_id(), EntryAction::Reject { genesis }, now)
     }
 
     /// Devices to send to for these accounts: active, confirmed by the log, and not this one.
@@ -969,14 +1012,35 @@ impl Client {
         Ok((packet, transcript))
     }
 
-    /// On the new device: accepts the offer made with the secret it showed, and answers on
-    /// a session of its own. `entries` is the account's device list as the service gives
-    /// it, and the keys are those of the offering device. Returns the packet with the
-    /// answer and the six digits to show.
-    pub fn link_accept(&mut self, from: &Peer, offer: &[u8], secret: &[u8; 32], entries: &[(Vec<u8>, Vec<u8>)], setup_key: (&[u8], &[u8]), now: u64) -> Result<(Vec<u8>, u32)> {
+    /// On the new device: the code to show. Its secret stays in the store until an offer
+    /// has been accepted or the code has expired; a new code replaces it.
+    pub fn link_code(&mut self, now: u64) -> Result<Zeroizing<Vec<u8>>> {
+        let secret: [u8; 32] = self.device.random();
+        let peer = self.peer();
+        let code = linking::LinkCode { account_id: peer.account_id, device_id: peer.device_id, identity_key_id: signature::identity_key_id(&self.identity()?.1)?, secret: Zeroizing::new(secret), expires: now + linking::CODE_LIFETIME };
+        let mut record = Zeroizing::new(secret.to_vec());
+        record.extend_from_slice(&code.expires.to_be_bytes());
+        let mut batch = Batch::new();
+        batch.put(PENDING_LINK, b"", &record);
+        self.device.write(batch)?;
+        code.encode()
+    }
+
+    /// On the new device: accepts the offer made with the secret of the code it showed, and
+    /// answers on a session of its own. `entries` is the account's device list as the
+    /// service gives it, and the key is that of the offering device. Returns the packet
+    /// with the answer and the six digits to show. One offer is accepted per code.
+    pub fn link_accept(&mut self, from: &Peer, offer: &[u8], entries: &[(Vec<u8>, Vec<u8>)], setup_key: (&[u8], &[u8]), now: u64) -> Result<(Vec<u8>, u32)> {
         if from.account_id != self.device.account_id() || self.listed(self.device.account_id())?.is_some() {
             return Err(Error::State);
         }
+        let record = self.device.record(PENDING_LINK, b"")?.ok_or(Error::State)?;
+        let mut reader = Reader::new(&record);
+        let secret: Zeroizing<[u8; 32]> = Zeroizing::new(reader.array()?);
+        if now > reader.u64()? {
+            return Err(Error::State);
+        }
+        let secret = &*secret;
         // The list is taken on trust for the moment: the offer below can only come from
         // someone who saw the code, and the digits tie it to the device in the user's hand.
         self.accept_list(&from.account_id.clone(), entries, None)?;
@@ -992,12 +1056,14 @@ impl Client {
             let (packet, _) = self.device.send_detached(from, PAYLOAD_CONTROL, &Control::LinkAccept { offer_transcript }.encode(), None)?;
             Ok((packet, linking::digits(&offer_transcript, &accept_transcript)))
         })();
+        let mut batch = Batch::new();
         if result.is_err() {
-            // Nothing of a failed attempt stays, so that another offer can be tried.
-            let mut batch = Batch::new();
+            // Nothing of a failed attempt stays, so that the real offer can still be taken.
             batch.delete(DIRECTORY, self.device.account_id());
-            self.device.write(batch)?;
+        } else {
+            batch.delete(PENDING_LINK, b"");
         }
+        self.device.write(batch)?;
         result
     }
 

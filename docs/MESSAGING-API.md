@@ -99,7 +99,7 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 110 maintenance | time, queue empty | receive key, signature, setup key, signature, rotate history, policy expired, generation |
 | 111 accept policy | signed policy, root keys, time | generation |
 | 112 accept checkpoint | note, consistency proof (hashes), time | generation |
-| 113 accept list | account, entries, proof or empty | new era, added devices, removed devices, generation |
+| 113 accept list | account, entries, proof or empty | new era, added devices, removed devices, generation, era rejected |
 | 114 accept keys | device, setup key, signature, receive key, signature, time | generation |
 | 115 recipients | accounts (list) | devices (list) |
 | 116 prepare session | device, time | transcript, generation |
@@ -113,9 +113,9 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 124 read history | object, capsule, conversation, message, device | content type, sent at, body |
 | 125 late capsule | conversation, message, device | capsule, generation |
 | 126 forget | conversation, message, device | generation |
-| 130 link code | time, secret | code |
+| 130 link code | time | code, generation |
 | 131 link offer | code, identity key, setup key, signature, time | device, packet, transcript, generation |
-| 132 link accept | device, offer, secret, entries, setup key, signature, time | packet, digits, generation |
+| 132 link accept | device, offer, entries, setup key, signature, time | packet, digits, generation |
 | 133 link digits | device, answer, code, identity key, transcript of the offer, time | digits, generation |
 | 134 link finish | device, identity key, time | entry, signature, packet, generation |
 | 135 remove device | device identifier, time | entry, signature, generation |

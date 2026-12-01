@@ -209,6 +209,7 @@ export class MessagingClient extends Verifier {
       added: chunks(at(parts, 1), 16),
       removed: chunks(at(parts, 2), 16),
       generation: toNumber(at(parts, 3)),
+      eraRejected: toFlag(at(parts, 4)),
     };
   }
 
@@ -327,9 +328,9 @@ export class MessagingClient extends Verifier {
     return toNumber(at(await this.run(Op.forget, [conversationId, messageId, ...peerFields(from)]), 0));
   }
 
-  /** On the new device: the code to show. `secret` is 32 fresh random bytes; keep it for `linkAccept`. */
-  async linkCode(secret: Bytes, now: number): Promise<Bytes> {
-    return at(await this.run(Op.linkCode, [number(now), secret]), 0);
+  /** On the new device: the code to show. Its secret stays in the core, for one offer and ten minutes. */
+  async linkCode(now: number): Promise<Bytes> {
+    return at(await this.run(Op.linkCode, [number(now)]), 0);
   }
 
   /** On an active device, after scanning the code and fetching the pending registration. */
@@ -339,8 +340,8 @@ export class MessagingClient extends Verifier {
   }
 
   /** On the new device: accepts the offer. Show `digits` and compare them with the other device. */
-  async linkAccept(from: Peer, offer: Bytes, secret: Bytes, entries: readonly SignedEntry[], setupKey: Published, now: number): Promise<{packet: Bytes; digits: number; generation: number}> {
-    const parts = await this.run(Op.linkAccept, [...peerFields(from), offer, secret, entriesField(entries), setupKey.encoded, setupKey.signature, number(now)]);
+  async linkAccept(from: Peer, offer: Bytes, entries: readonly SignedEntry[], setupKey: Published, now: number): Promise<{packet: Bytes; digits: number; generation: number}> {
+    const parts = await this.run(Op.linkAccept, [...peerFields(from), offer, entriesField(entries), setupKey.encoded, setupKey.signature, number(now)]);
     return {packet: at(parts, 0), digits: toNumber(at(parts, 1)), generation: toNumber(at(parts, 2))};
   }
 

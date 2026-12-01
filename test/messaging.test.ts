@@ -273,6 +273,40 @@ test('keys are renewed, a session steps, and a restored store is recovered', {sk
   }
 });
 
+test('a second device is linked with a code and six digits', {skip}, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ecpqai-ts-linking-'));
+  const service = new Service();
+  await service.start();
+  const phone = await createUser(directory, 2, service);
+  const tabletBridge = new ProcessBridge();
+  try {
+    const {client: device, joined: pending} = await MessagingClient.join(tabletBridge, {...options(directory, 10), accountId: phone.accountId}, NOW);
+    await device.usePolicy(service.policy, service.roots, NOW);
+    const tabletPeer = {accountId: phone.accountId, deviceId: pending.deviceId};
+
+    const code = await device.linkCode(NOW);
+    const offer = await phone.client.linkOffer(code, pending.identityPublicKey, pending.setupKey, NOW);
+    assert.deepEqual(offer.to, tabletPeer);
+    const accepted = await device.linkAccept(phone.peer, offer.packet, phone.entries, phone.setupKey, NOW);
+    const digits = await phone.client.linkDigits(tabletPeer, accepted.packet, code, pending.identityPublicKey, offer.transcript, NOW);
+    assert.equal(digits, accepted.digits);
+    assert.ok(digits >= 0 && digits < 1_000_000);
+
+    const finished = await phone.client.linkFinish(tabletPeer, pending.identityPublicKey, NOW);
+    const received = await device.receiveDetached(phone.peer, finished.packet, NOW);
+    assert.equal(received.notice.kind, 'history-key');
+    const change = await device.acceptList(phone.accountId, [finished.entry]);
+    assert.deepEqual(change.added, [pending.deviceId]);
+    assert.equal(change.eraRejected, false);
+    assert.equal((await phone.client.verifyDeviceList([...phone.entries, finished.entry])).devices.length, 2);
+    // The code is used up.
+    await assert.rejects(device.linkAccept(phone.peer, offer.packet, phone.entries, phone.setupKey, NOW), {status: 'state'});
+  } finally {
+    for (const bridge of [service.bridge, phone.bridge, tabletBridge]) bridge.close();
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
 test('attachments are encrypted in chunks and checked against their hash', {skip}, async () => {
   const bridge = new ProcessBridge();
   try {
