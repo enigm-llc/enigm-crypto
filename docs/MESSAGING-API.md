@@ -217,6 +217,32 @@ const list = await core.verifyDeviceList(entries);
 const envelope = await core.seal(seeds, recipientIdentity, recipientKey, context, payload, Date.now(), random(204));
 ```
 
+### Talking to the service
+
+`ServiceClient` is the service API as typed calls. It holds no state and no
+key: the application gives it a function that sends one request, with
+whatever authentication the deployment uses.
+
+```ts
+import {MessagingClient, ServiceClient} from '@enigm/crypto/messaging';
+
+const api = new ServiceClient((operation, body) => post(`${base}/${operation}`, body));
+
+const sent = await client.send(conversation, accounts, content, Date.now());
+await api.putObject(sent.object);
+await api.putPackets(sent.messageId, sent.packets);
+if (sent.capsule) await api.putCapsule(sent.messageId, sent.capsule);
+
+for (const item of await api.queue()) {
+  const received = await client.receive({...item, knownAccount: true}, Date.now());
+  await api.acknowledge(item.reference, received.capsule);
+}
+for (const report of await api.acceptances()) await client.accepted(report.device, report.epoch);
+```
+
+An item without a message identifier goes to `receiveDetached`; one marked
+as deleted goes to `receiveDeleted`.
+
 ### For a service
 
 `LogOperator` builds the key transparency log and `PolicyAuthority` signs the

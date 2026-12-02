@@ -116,6 +116,12 @@ they were made, and answer on the JavaScript thread.
 | iOS | Built and checked on macOS with Xcode 26 and React Native 0.77: `scripts/build-ios-core.sh` produces `EcpqaiCore.xcframework` for device and simulator; `cpp/EcpqaiJsi.cpp` and `ios/Ecpqai.mm` compile without warnings; `scripts/test-jsi-binding.sh` runs the binding in Hermes with the address and undefined-behaviour sanitizers, including tearing the runtime down with calls in flight; the tests of the core pass on macOS and inside the iOS simulator. A release build of a bare React Native 0.77 app with the pod linked ran `examples/react-native-check` in the iOS 18.6 simulator: session setup 5 ms, send 2 ms. Not done yet: a run on a physical phone. |
 | Android | Built and run with React Native 0.77 (New Architecture, Hermes, NDK 27.1): `scripts/build-android-core.sh` builds `libecpqai_core.so` for arm64-v8a, armeabi-v7a, x86_64 and x86 into `android/src/main/jniLibs`, about 3 MB each, with segments aligned to 16 KB and only the C interface exported; the module in `android/` is autolinked and its `libecpqai.so` exports `JNI_OnLoad` alone. A release build of a bare app with the module ran `examples/react-native-check` on x86_64 emulators with Android 15 and with Android 16 and 16 KB pages: a service made of library calls, two accounts in two stores, a message from one to the other, a store reopened and a wrong storage key refused. Not done yet: a run on a physical arm64 phone, and the build of the libraries in the release workflow. |
 
+Both platforms were also run against a service: `examples/react-native-check/service-check.js`
+on an Android 15 emulator and in an iOS 18.6 simulator at the same time, each with its own
+account, through the HTTP API of the service with a PostgreSQL store. Each learnt the other
+from the transparency log, and a message went in each direction (`ServiceClient` carries the
+bytes; the application supplies the request and its authentication).
+
 Before either ships: build with the release toolchain, run the tests of
 `core/tests` on a device, and repeat the constant-time checks of the
 specification on the binary that ships. `scripts/check-constant-time.sh`
