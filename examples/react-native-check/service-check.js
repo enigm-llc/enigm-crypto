@@ -26,14 +26,14 @@ const request = (method, url, body, session) => new Promise((resolve, reject) =>
   xhr.send(body ? body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) : null);
 });
 
-// A dropped connection is tried again; so is an answer that says "not yet".
+// Tries again while there is no result, and after a dropped connection.
 async function until(what, attempt, seconds = 180) {
   for (let waited = 0; waited < seconds; waited += 1) {
     try {
       const result = await attempt();
       if (result !== undefined) return result;
     } catch (error) {
-      if (!error.network && (!error.status || error.status >= 500)) throw error;
+      if (!error.network) throw error;
     }
     await sleep(1000);
   }

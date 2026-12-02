@@ -96,7 +96,11 @@ export class MessagingDriver {
     // The proof is made under the checkpoint the service holds; this device must hold the same one.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await this.refresh();
-      const proved = await this.api.accountProof(accountId);
+      // An account the service does not have yet is the same as one the log does not cover yet.
+      const proved = await this.api.accountProof(accountId).catch(error => {
+        if (answered(error, 404)) return undefined;
+        throw error;
+      });
       if (!proved) return undefined;
       if (proved.size !== (await this.held('checkpoint'))) continue;
       const {entries} = await this.api.deviceList(accountId, 0, proved.seq + 1);
