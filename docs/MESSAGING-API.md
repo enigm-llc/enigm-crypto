@@ -232,7 +232,7 @@ import {MessagingClient, ServiceClient} from '@enigm/crypto/messaging';
 const api = new ServiceClient((operation, body) => post(`${base}/${operation}`, body));
 
 const sent = await client.send(conversation, accounts, content, Date.now());
-await api.putObject(sent.object);
+await api.putObject(sent.object, accounts);
 await api.putPackets(sent.messageId, sent.packets);
 if (sent.capsule) await api.putCapsule(sent.messageId, sent.capsule);
 

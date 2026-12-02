@@ -68,6 +68,14 @@ export class ServiceClient {
     return {era: toNumber(at(parts, 0)), entries};
   }
 
+  /**
+   * Ties the signed-in device of this session to its protocol device. `signature` is
+   * `proveDevice` over the binding challenge of the service.
+   */
+  async bindDevice(deviceId: Bytes, time: number, signature: Bytes): Promise<void> {
+    await this.call('device/bind', [deviceId, number(time), signature]);
+  }
+
   /** Devices removed from the console that this device signs out of the list, without asking the user. */
   async pendingRemovals(): Promise<Bytes[]> {
     return unframe(at(await this.call('removals/pending'), 0));
@@ -94,8 +102,9 @@ export class ServiceClient {
     return {...(setupKey ? {setupKey} : {}), ...(receiveKey ? {receiveKey} : {})};
   }
 
-  async putObject(object: Bytes): Promise<{messageId: Bytes; contentHash: Bytes}> {
-    const parts = await this.call('object/put', [object]);
+  /** Stores the object of a message. `accounts` are the accounts it is for, as given to `send`. */
+  async putObject(object: Bytes, accounts: readonly Bytes[] = []): Promise<{messageId: Bytes; contentHash: Bytes}> {
+    const parts = await this.call('object/put', [object, frame(accounts)]);
     return {messageId: at(parts, 0), contentHash: at(parts, 1)};
   }
 

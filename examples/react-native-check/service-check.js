@@ -82,7 +82,7 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
 
   const send = async body => {
     const sent = await client.send(CONVERSATION, [ACCOUNTS[other]], {contentType: 1, sentAt: now(), body: utf8(body)}, now());
-    await api.putObject(sent.object);
+    await api.putObject(sent.object, [ACCOUNTS[other]]);
     await api.putPackets(sent.messageId, sent.packets);
     if (sent.capsule) await api.putCapsule(sent.messageId, sent.capsule);
   };
