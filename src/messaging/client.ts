@@ -117,7 +117,7 @@ export class Verifier {
       const fields = unframe(item);
       return {deviceId: at(fields, 0), identityPublicKey: at(fields, 1)};
     });
-    return {era: toNumber(at(parts, 0)), seq: toNumber(at(parts, 1)), head: at(parts, 2), genesis: at(parts, 3), devices};
+    return {era: toNumber(at(parts, 0)), seq: toNumber(at(parts, 1)), head: at(parts, 2), genesis: at(parts, 3), devices, accountId: at(parts, 5), previousEraHead: at(parts, 6)};
   }
 
   /**

@@ -196,6 +196,10 @@ export interface VerifiedDeviceList {
   readonly head: Bytes;
   readonly genesis: Bytes;
   readonly devices: {readonly deviceId: Bytes; readonly identityPublicKey: Bytes}[];
+  /** The account the entries name. */
+  readonly accountId: Bytes;
+  /** What the first entry says the era before it ended with; zeros for era 0. */
+  readonly previousEraHead: Bytes;
 }
 
 /** Whom a published key names, read by a service before storing it. */

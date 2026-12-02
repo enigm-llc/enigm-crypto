@@ -367,7 +367,11 @@ pub fn verify(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
             op::DEVICE_LIST_VERIFY => {
                 let a = Arguments::parse(input, 1)?;
                 let mut held: Option<DeviceList> = None;
+                let mut previous_era_head = [0u8; 64];
                 for (entry, signed) in entries(a.list(0)?)? {
+                    if held.is_none() {
+                        previous_era_head = crate::devices::Entry::decode(&entry)?.previous_era_head;
+                    }
                     match &mut held {
                         None => held = Some(DeviceList::start(&entry, &signed, None).or_else(|_| DeviceList::start_first_seen(&entry, &signed))?),
                         Some(list) => list.apply(&entry, &signed)?,
@@ -375,7 +379,7 @@ pub fn verify(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
                 }
                 let held = held.ok_or(Error::Input)?;
                 let members: Vec<Vec<u8>> = held.active.iter().map(|member| frame(&[&member.device_id, &member.identity])).collect();
-                Ok(Results::default().number(u64::from(held.era)).number(u64::from(held.seq)).bytes(&held.head).bytes(&held.genesis).bytes(&list(&members)).finish())
+                Ok(Results::default().number(u64::from(held.era)).number(u64::from(held.seq)).bytes(&held.head).bytes(&held.genesis).bytes(&list(&members)).bytes(&held.account_id).bytes(&previous_era_head).finish())
             }
             op::LOG_HASHES => {
                 // account, era, seq, entry hash, first entry hash

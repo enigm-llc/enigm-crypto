@@ -90,7 +90,7 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 3 verification code | first entry hash of each account | sixty digits |
 | 4 policy accept | signed policy, root keys (list), held serial, time | policy, serial, expiry |
 | 5 checkpoint verify | note, policy, time | origin, size, root |
-| 6 device list verify | entries (list of entry and signature) | era, seq, head, first entry hash, devices (list of device identifier and identity key) |
+| 6 device list verify | entries (list of entry and signature) | era, seq, head, first entry hash, devices (list of device identifier and identity key), account, previous era head of the first entry |
 | 7 identity public key | identity seeds (64 bytes) | identity key |
 | 8 sign | identity seeds, purpose, message, 32 random bytes | signature |
 | 9 setup key create | identity seeds, private part (208 bytes), account, device, serial, valid from, valid until, 32 random bytes | key, signature |
