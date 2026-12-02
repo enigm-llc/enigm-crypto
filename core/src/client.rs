@@ -23,6 +23,8 @@ use crate::store::{Batch, Random, Store};
 use crate::transparency::{self, AccountProof, AccountState, Hash};
 use crate::{signature, Error, Result, SUITE};
 
+/// Purpose of the signature a device gives a service to show that it holds its identity key.
+pub const SERVICE_PROOF_PURPOSE: &[u8] = b"service proof";
 const IDENTITY: u8 = 32;
 const OWN_SETUP: u8 = 33;
 const OWN_RECEIVE: u8 = 34;
@@ -479,6 +481,18 @@ impl Client {
         batch.put(DIRECTORY, &account_id, &listed.encode());
         self.device.write(batch)?;
         Ok(Published { encoded, signature: signed })
+    }
+
+    /// Proof for a service that this device holds its identity key: a signature over a value
+    /// the service names. The purpose is used for nothing else, so the signature cannot
+    /// stand for an entry, a key or a message.
+    pub fn prove_device(&mut self, challenge: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+        if challenge.is_empty() || challenge.len() > 1024 {
+            return Err(Error::Input);
+        }
+        let (identity, public_key) = self.identity()?;
+        let signed = signature::sign(&identity, &public_key, SERVICE_PROOF_PURPOSE, challenge, &self.device.random())?;
+        Ok((signed, public_key))
     }
 
     /// Adds a device to this account. The caller has completed the linking procedure.

@@ -116,6 +116,7 @@ pub mod op {
     pub const ASK_FOR_SESSION: u16 = 154;
     pub const EMPTY_ACCOUNT: u16 = 155;
     pub const ACCOUNT_EMPTIED: u16 = 156;
+    pub const PROVE_DEVICE: u16 = 157;
     pub const FILE_ENCRYPT: u16 = 160;
     pub const FILE_DECRYPT: u16 = 161;
 }
@@ -865,6 +866,12 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             let a = Arguments::parse(input, 3)?;
             let epoch = u32::try_from(a.number(0)?).map_err(|_| Error::Input)?;
             out.number(client.account_emptied(epoch, &a.array(1)?, a.number(2)?)?)
+        }
+        op::PROVE_DEVICE => {
+            // challenge -> signature, identity key
+            let a = Arguments::parse(input, 1)?;
+            let (signed, public_key) = client.prove_device(a.bytes(0))?;
+            out.bytes(&signed).bytes(&public_key)
         }
         op::ALERTED => {
             Arguments::parse(input, 0)?;

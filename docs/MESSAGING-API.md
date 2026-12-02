@@ -159,6 +159,7 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 154 ask for session | device, session identifier, time | packet or empty, generation |
 | 155 empty account | | packets, new epoch, check, generation |
 | 156 account emptied | epoch, check, time | generation |
+| 157 prove device | challenge | signature, identity key |
 | 160 file encrypt | data, file identifier, salt, file key | header, commitment, chunks (list), chunk list, file hash |
 | 161 file decrypt | file key, header, commitment, chunks, chunk list, file hash | data |
 

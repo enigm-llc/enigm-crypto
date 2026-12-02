@@ -6,7 +6,7 @@ import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
-  EcPqaiError, Envelopes, LogOperator, MessagingClient, PolicyAuthority, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
+  EcPqaiError, Envelopes, LogOperator, MessagingClient, PolicyAuthority, SERVICE_PROOF_PURPOSE, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
   type Created, type Peer, type Published, type Sent,
 } from '../src/messaging/index.ts';
 import {chunks, number, toFlag, toNumber, utf8} from '../src/messaging/wire.ts';
@@ -614,6 +614,27 @@ test('a service can check published keys and read object headers', {skip: skip |
     assert.deepEqual(header.contentHash, sent.contentHash);
     assert.deepEqual(header.from, alice.peer);
     await assert.rejects(wasm.inspectObject(sent.object.subarray(0, 20)));
+  } finally {
+    close();
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('a device proves to a service that it holds its identity key', {skip: skip || skipWasm}, async () => {
+  const wasm = new Envelopes(await wasmBridge(readFileSync(WASM)));
+  const {directory, alice, bob, close} = await world('proof');
+  try {
+    const challenge = utf8('bind this device, at this time');
+    const proof = await alice.client.proveDevice(challenge);
+    const listed = (await wasm.verifyDeviceList(alice.entries)).devices[0]!.identityPublicKey;
+    assert.deepEqual(proof.identityPublicKey, listed);
+    assert.equal(await wasm.verifySignature(listed, SERVICE_PROOF_PURPOSE, challenge, proof.signature), true);
+    // Not for another value, another device, or another purpose.
+    assert.equal(await wasm.verifySignature(listed, SERVICE_PROOF_PURPOSE, utf8('something else'), proof.signature), false);
+    const other = (await wasm.verifyDeviceList(bob.entries)).devices[0]!.identityPublicKey;
+    assert.equal(await wasm.verifySignature(other, SERVICE_PROOF_PURPOSE, challenge, proof.signature), false);
+    assert.equal(await wasm.verifySignature(listed, 'receive key', challenge, proof.signature), false);
+    await assert.rejects(alice.client.proveDevice(new Uint8Array()), {status: 'input'});
   } finally {
     close();
     rmSync(directory, {recursive: true, force: true});

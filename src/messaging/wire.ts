@@ -177,6 +177,7 @@ export const Op = {
   askForSession: 154,
   emptyAccount: 155,
   accountEmptied: 156,
+  proveDevice: 157,
   fileEncrypt: 160,
   fileDecrypt: 161,
 } as const;

@@ -147,6 +147,9 @@ export class Verifier {
   }
 }
 
+/** The purpose of the signature `proveDevice` makes. */
+export const SERVICE_PROOF_PURPOSE = 'service proof';
+
 /** The key a one-shot envelope is encrypted to, as its owner holds it. */
 export interface EnvelopeKey {
   /** The encoded key, as published. */
@@ -541,6 +544,18 @@ export class MessagingClient extends Verifier {
   }
 
   /** Whether a contact is verified. False again once the contact has started from zero. */
+  /**
+   * Proof for the service that this device holds its identity key: a
+   * signature, under a purpose used for nothing else, over a value the
+   * service names. The service checks it with `verifySignature` and the
+   * purpose `SERVICE_PROOF_PURPOSE` against the identity key in the device
+   * list.
+   */
+  async proveDevice(challenge: Bytes): Promise<{signature: Bytes; identityPublicKey: Bytes}> {
+    const parts = await this.run(Op.proveDevice, [challenge]);
+    return {signature: at(parts, 0), identityPublicKey: at(parts, 1)};
+  }
+
   async isVerified(accountId: Bytes): Promise<boolean> {
     return toFlag(at(await this.run(Op.isVerified, [accountId]), 0));
   }
