@@ -1,0 +1,302 @@
+import {EcPqaiError} from './bridge.js';
+import type {MessagingClient} from './client.js';
+import type {QueueItem, ServiceClient} from './service.js';
+import type {Action, Content, ListChange, Notice, Peer} from './types.js';
+import {type Bytes, frame, number} from './wire.js';
+
+/** What the application gives the driver: time, a little storage, its root keys, and where events go. */
+export interface DriverHost {
+  now(): number;
+  /** The four root public keys compiled into the application. */
+  readonly roots: readonly Bytes[];
+  /**
+   * Writes the store's generation next to the storage key. The driver awaits
+   * it before anything a call produced leaves the device.
+   */
+  saveGeneration(generation: number): Promise<void>;
+  /** A small value the driver keeps between runs: the size of the checkpoint it holds, and such. */
+  load(name: string): Promise<string | undefined>;
+  save(name: string, value: string): Promise<void>;
+  /** Whether the user has a conversation with this account. A setup from an unknown account is rate limited by the core. */
+  knows(accountId: Bytes): Promise<boolean>;
+  /** A message arrived and was opened. */
+  onMessage(message: {conversationId: Bytes; messageId: Bytes; from: Peer; content: Content; late: boolean}): Promise<void>;
+  /** A message was deleted by its sender before it reached this device. */
+  onDeleted?(message: {conversationId: Bytes; messageId: Bytes; from: Peer}): Promise<void>;
+  /** The device list of an account changed: a device added or removed, or the account started again. */
+  onListChange?(accountId: Bytes, change: ListChange): Promise<void>;
+  /** A packet that carries no message was processed: a history key, verified marks, a dropped session. */
+  onNotice?(from: Peer, notice: Notice): Promise<void>;
+  /** The core found something the user must decide about. Sending stays blocked until `clearAlert`. */
+  onAlert?(reason: Bytes): Promise<void>;
+  /** The account was emptied from another device or from the console: drop what this device shows. */
+  onEmptied?(): Promise<void>;
+}
+
+const hex = (bytes: Bytes): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+const samePeer = (left: Peer, right: Peer): boolean => hex(left.accountId) === hex(right.accountId) && hex(left.deviceId) === hex(right.deviceId);
+const statusOf = (error: unknown): string | undefined => (error instanceof EcPqaiError ? error.status : undefined);
+/** The service answered with this HTTP-like status, as the application's request function reports it. */
+const answered = (error: unknown, status: number): boolean => (error as {status?: unknown} | null)?.status === status;
+
+/** What a device signs so that the service ties its signed-in session to it. Give it to `proveDevice`. */
+export function bindingChallenge(accountId: Bytes, deviceRowId: string, deviceId: Bytes, time: number): Bytes {
+  const row = Uint8Array.from(unescape(encodeURIComponent(deviceRowId)), character => character.charCodeAt(0));
+  const label = Uint8Array.from('EC-PQAI v1 device binding', character => character.charCodeAt(0));
+  return frame([label, accountId, row, deviceId, number(time)]);
+}
+
+/**
+ * Runs the protocol for one device: keeps the policy and the checkpoint
+ * current, learns accounts from the transparency log, sends, empties the
+ * queue and does the regular upkeep, in the order the contracts ask for.
+ * It holds no key; it moves bytes between the core and the service.
+ *
+ * Call one method at a time. Nothing here is tied to a screen: run `pump`
+ * on start, on a push and on a timer, and `maintain` daily and after the
+ * queue is empty.
+ */
+export class MessagingDriver {
+  private policy: Bytes | undefined;
+  private readonly waiting = new Map<string, {from: Peer; sid: Bytes}>();
+
+  constructor(
+    private readonly client: MessagingClient,
+    private readonly api: ServiceClient,
+    private readonly self: Peer,
+    private readonly host: DriverHost,
+  ) {}
+
+  private async held(name: string): Promise<number> {
+    return Number((await this.host.load(name)) ?? '0');
+  }
+
+  /** The policy and the newest checkpoint. Cheap when nothing changed. */
+  async refresh(): Promise<void> {
+    const now = this.host.now();
+    const policy = await this.api.policy();
+    if (!this.policy || hex(this.policy) !== hex(policy)) {
+      await this.client.usePolicy(policy, this.host.roots, now);
+      this.policy = policy;
+    }
+    const size = await this.held('checkpoint');
+    const checkpoint = await this.api.checkpoint();
+    if (checkpoint.size > size) {
+      await this.client.useCheckpoint(checkpoint.note, await this.api.consistency(size, checkpoint.size), now);
+      await this.host.save('checkpoint', String(checkpoint.size));
+    }
+  }
+
+  /**
+   * Learns an account from the log: its device list with the proof, then the
+   * keys of its devices. Returns the devices to write to, or nothing if the
+   * log does not cover the account yet.
+   */
+  async learn(accountId: Bytes): Promise<Peer[] | undefined> {
+    // The proof is made under the checkpoint the service holds; this device must hold the same one.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await this.refresh();
+      const proved = await this.api.accountProof(accountId);
+      if (!proved) return undefined;
+      if (proved.size !== (await this.held('checkpoint'))) continue;
+      const {entries} = await this.api.deviceList(accountId, 0, proved.seq + 1);
+      const change = await this.client.acceptList(accountId, entries, proved.proof);
+      await this.host.saveGeneration(change.generation);
+      if (change.newEra || change.added.length || change.removed.length) await this.host.onListChange?.(accountId, change);
+      const peers = await this.client.recipients([accountId]);
+      for (const peer of peers) await this.fetchKeys(peer);
+      return peers;
+    }
+    return undefined;
+  }
+
+  private async fetchKeys(peer: Peer): Promise<void> {
+    try {
+      const keys = await this.api.publishedKeys(peer);
+      if (keys.setupKey || keys.receiveKey) await this.host.saveGeneration(await this.client.acceptKeys(peer, keys, this.host.now()));
+    } catch (error) {
+      // A device that is no longer served has no keys; the list will say so at the next checkpoint.
+      if (!answered(error, 404)) throw error;
+    }
+  }
+
+  /** Sessions with these devices, ahead of need. Run it on a schedule for the devices of contacts. */
+  async prepare(peers: readonly Peer[]): Promise<void> {
+    for (const peer of peers) {
+      if (samePeer(peer, this.self)) continue;
+      await this.host.saveGeneration(await this.client.prepareSession(peer, this.host.now()));
+    }
+  }
+
+  /** Sends a message to these accounts and returns its identifier. `kept` false for content that must not stay in history. */
+  async send(conversationId: Bytes, accounts: readonly Bytes[], content: Content, kept = true): Promise<Bytes> {
+    const sent = await this.client.send(conversationId, accounts, content, this.host.now(), kept);
+    await this.host.saveGeneration(sent.generation);
+    await this.api.putObject(sent.object, accounts);
+    if (sent.packets.length) await this.api.putPackets(sent.messageId, sent.packets);
+    if (sent.capsule) await this.api.putCapsule(sent.messageId, sent.capsule);
+    if (sent.missing.length) {
+      // Devices without a session yet: make the sessions, then send them their packets.
+      for (const peer of sent.missing) await this.fetchKeys(peer);
+      await this.prepare(sent.missing);
+      const rest = await this.client.sendRemaining(conversationId, sent.messageId, sent.missing);
+      await this.host.saveGeneration(rest.generation);
+      if (rest.packets.length) await this.api.putPackets(sent.messageId, rest.packets);
+    }
+    return sent.messageId;
+  }
+
+  private async act(actions: readonly Action[]): Promise<void> {
+    for (const action of actions) {
+      if (action.kind === 'fetch-list') await this.learn(action.accountId);
+      else if (action.kind === 'fetch-keys') await this.fetchKeys(action.peer);
+      else await this.host.onAlert?.(action.reason);
+    }
+  }
+
+  private async open(item: {conversationId: Bytes; messageId: Bytes; from: Peer}, late: boolean): Promise<void> {
+    const content = await this.client.read(await this.api.object(item.messageId), item.conversationId, item.messageId, item.from);
+    await this.host.onMessage({...item, content, late});
+  }
+
+  private async retry(from: Peer): Promise<void> {
+    for (const [name, kept] of [...this.waiting]) {
+      if (!samePeer(kept.from, from)) continue;
+      const retried = await this.client.retry(from, kept.sid, this.host.now());
+      if (!retried.length) continue;
+      this.waiting.delete(name);
+      for (const message of retried) {
+        // The packet was acknowledged when it was kept; its capsule goes up now.
+        if (message.capsule) await this.api.putCapsule(message.messageId, message.capsule);
+        await this.open({conversationId: message.conversationId, messageId: message.messageId, from}, true);
+      }
+    }
+  }
+
+  private async take(item: QueueItem): Promise<void> {
+    const now = this.host.now();
+    if (!item.messageId || !item.conversationId || !item.contentHash) {
+      const received = await this.client.receiveDetached(item.from, item.packet, now);
+      await this.host.saveGeneration(received.generation);
+      await this.api.acknowledge(item.reference);
+      await this.host.onNotice?.(item.from, received.notice);
+      await this.act(received.actions);
+      return;
+    }
+    const message = {conversationId: item.conversationId, messageId: item.messageId, from: item.from};
+    const known = await this.host.knows(item.from.accountId);
+    if (item.deleted) {
+      const received = await this.client.receiveDeleted(item.from, item.contentHash, item.packet, now, known);
+      await this.host.saveGeneration(received.generation);
+      await this.api.acknowledge(item.reference);
+      await this.host.onDeleted?.(message);
+      await this.act(received.actions);
+      return;
+    }
+    const received = await this.client.receive({...message, contentHash: item.contentHash, packet: item.packet, knownAccount: known}, now);
+    await this.host.saveGeneration(received.generation);
+    await this.api.acknowledge(item.reference, received.capsule);
+    await this.act(received.actions);
+    await this.open(message, false);
+    await this.retry(item.from);
+  }
+
+  /** Empties the queue of this device. Returns how many items it took. */
+  async pump(): Promise<number> {
+    let taken = 0;
+    for (;;) {
+      const items = await this.api.queue();
+      if (!items.length) break;
+      for (const item of items) {
+        try {
+          await this.take(item);
+        } catch (error) {
+          const status = statusOf(error);
+          if (status === 'waiting') {
+            // The core kept the packet; it opens after later packets of that sender, or once the sender is known.
+            const sid = item.packet.subarray(1, 9);
+            this.waiting.set(`${hex(item.from.accountId)}/${hex(item.from.deviceId)}/${hex(sid)}`, {from: item.from, sid});
+            await this.api.acknowledge(item.reference);
+            await this.learn(item.from.accountId);
+            await this.retry(item.from);
+          } else if (status === 'rejected' || status === 'input') {
+            // It does not verify and never will: it leaves the queue.
+            await this.api.acknowledge(item.reference);
+          } else {
+            throw error;
+          }
+        }
+        taken += 1;
+      }
+    }
+    for (const report of await this.api.acceptances()) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
+    return taken;
+  }
+
+  /** Moves the account's history key on: after removing a device, and when `maintain` says it is due. */
+  async rotateHistory(): Promise<void> {
+    const rotation = await this.client.rotateHistory();
+    await this.host.saveGeneration(rotation.generation);
+    await this.api.rotateHistory(rotation.newEpoch - 1, rotation.check, rotation.link);
+    if (rotation.packets.length) await this.api.putDetached(rotation.packets);
+    await this.confirmHistory();
+  }
+
+  private async confirmHistory(): Promise<void> {
+    const history = await this.api.history();
+    if (history.check) await this.host.saveGeneration(await this.client.confirmHistory(history.epoch, history.check, this.host.now()));
+  }
+
+  /**
+   * The regular upkeep: publish the keys that are due, rotate the history
+   * key, sign out devices that were removed from the console, notice that
+   * the account was emptied elsewhere. `queueEmpty` is whether `pump` has
+   * just emptied the queue.
+   */
+  async maintain(queueEmpty: boolean): Promise<void> {
+    const due = await this.client.maintenance(this.host.now(), queueEmpty);
+    await this.host.saveGeneration(due.generation);
+    if (due.setupKey) await this.api.publishKey('setup', due.setupKey);
+    if (due.receiveKey) await this.api.publishKey('receive', due.receiveKey);
+    if (due.policyExpired) await this.refresh();
+
+    let removed = false;
+    for (const deviceId of await this.api.pendingRemovals()) {
+      const entry = await this.client.removeDevice(deviceId, this.host.now());
+      await this.host.saveGeneration(entry.generation);
+      await this.api.appendEntry(entry.entry);
+      removed = true;
+    }
+    if (removed || due.rotateHistory) await this.rotateHistory();
+
+    const emptied = await this.api.emptiedAt();
+    if (emptied !== undefined && emptied > (await this.held('emptied'))) {
+      const history = await this.api.history();
+      if (history.check) {
+        await this.host.saveGeneration(await this.client.accountEmptied(history.epoch, history.check, this.host.now()));
+        await this.host.save('emptied', String(emptied));
+        await this.host.onEmptied?.();
+      }
+    }
+  }
+
+  /** Empties the account from this device: everything it holds of its communications goes, devices and keys stay. */
+  async emptyAccount(): Promise<void> {
+    await this.api.emptyAccount();
+    const emptied = await this.client.emptyAccount();
+    await this.host.saveGeneration(emptied.generation);
+    await this.api.rotateHistory(emptied.newEpoch - 1, emptied.check);
+    if (emptied.packets.length) await this.api.putDetached(emptied.packets);
+    await this.host.saveGeneration(await this.client.accountEmptied(emptied.newEpoch, emptied.check, this.host.now()));
+    const time = await this.api.emptiedAt();
+    if (time !== undefined) await this.host.save('emptied', String(time));
+  }
+
+  /** Ties this device to the signed-in session, by showing the service that it holds its identity key. */
+  async bind(deviceRowId: string): Promise<void> {
+    const time = this.host.now();
+    const proof = await this.client.proveDevice(bindingChallenge(this.self.accountId, deviceRowId, this.self.deviceId, time));
+    await this.api.bindDevice(this.self.deviceId, time, proof.signature);
+  }
+}
+
