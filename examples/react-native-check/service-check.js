@@ -68,7 +68,7 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
     const checkpoint = await api.checkpoint();
     await client.useCheckpoint(checkpoint.note, await api.consistency(size, checkpoint.size), now());
     size = checkpoint.size;
-    const {entries} = await api.deviceList(ACCOUNTS[other]);
+    const {entries} = await api.deviceList(ACCOUNTS[other], 0, proved.seq + 1);
     await client.acceptList(ACCOUNTS[other], entries, proved.proof);
     const peers = await client.recipients([ACCOUNTS[other]]);
     for (const peer of peers) await client.acceptKeys(peer, await api.publishedKeys(peer), now());

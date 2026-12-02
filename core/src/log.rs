@@ -7,7 +7,7 @@
 
 use crate::checkpoint::{self, base64_encode, key_id, Checkpoint, Note, LOG_SIGNATURE_TYPE};
 use crate::policy::{WITNESS_ED25519, WITNESS_ML_DSA_44};
-use crate::transparency::{map_empty, map_node, node_hash, Ancestor, Hash, MapProof};
+use crate::transparency::{self, map_empty, map_node, node_hash, Ancestor, Hash, MapProof};
 use crate::{signature, Error, Result};
 
 /// Signature type of the note signature that witnesses check: Ed25519 over the note text.
@@ -71,16 +71,31 @@ fn sorted(entries: &[(Hash, Hash)]) -> Result<()> {
     }
 }
 
+/// Where the root of the treap over these sorted entries is: the entry with the highest
+/// priority, the lower key winning a tie.
+fn top(entries: &[(Hash, Hash)]) -> usize {
+    let mut best = 0;
+    let mut best_priority = transparency::map_priority(&entries[0].0);
+    for (index, entry) in entries.iter().enumerate().skip(1) {
+        let priority = transparency::map_priority(&entry.0);
+        if priority > best_priority {
+            best = index;
+            best_priority = priority;
+        }
+    }
+    best
+}
+
 fn map_root_of(entries: &[(Hash, Hash)]) -> Hash {
     if entries.is_empty() {
         return map_empty();
     }
-    let middle = entries.len() / 2;
+    let middle = top(entries);
     map_node(&entries[middle].0, &entries[middle].1, &map_root_of(&entries[..middle]), &map_root_of(&entries[middle + 1..]))
 }
 
-/// Root of the account map: a balanced search tree over the entries, which must be sorted by
-/// key and have no key twice.
+/// Root of the account map: the treap over the entries, which must be sorted by key and have
+/// no key twice.
 pub fn map_root(entries: &[(Hash, Hash)]) -> Result<Hash> {
     sorted(entries)?;
     Ok(map_root_of(entries))
@@ -90,7 +105,7 @@ fn map_proof_of(entries: &[(Hash, Hash)], key: &Hash) -> Option<MapProof> {
     if entries.is_empty() {
         return None;
     }
-    let middle = entries.len() / 2;
+    let middle = top(entries);
     let (left, right) = (&entries[..middle], &entries[middle + 1..]);
     if &entries[middle].0 == key {
         return Some(MapProof { value: entries[middle].1, left: map_root_of(left), right: map_root_of(right), ancestors: Vec::new() });

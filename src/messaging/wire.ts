@@ -131,6 +131,8 @@ export const Op = {
   policyAssemble: 33,
   publishedKeyVerify: 34,
   objectInspect: 35,
+  logNodeHash: 36,
+  logMapNode: 37,
   create: 100,
   join: 101,
   open: 102,

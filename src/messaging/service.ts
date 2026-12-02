@@ -58,8 +58,9 @@ export class ServiceClient {
     return {era: toNumber(at(parts, 0)), seq: toNumber(at(parts, 1))};
   }
 
-  async deviceList(accountId: Bytes, fromSeq = 0): Promise<{era: number; entries: SignedEntry[]}> {
-    const parts = await this.call('list/get', [accountId, number(fromSeq)]);
+  /** The entries of the account's list from `fromSeq`; `count` limits how many (0 for all). */
+  async deviceList(accountId: Bytes, fromSeq = 0, count = 0): Promise<{era: number; entries: SignedEntry[]}> {
+    const parts = await this.call('list/get', [accountId, number(fromSeq), number(count)]);
     const entries = unframe(at(parts, 1)).map(item => {
       const fields = unframe(item);
       return {encoded: at(fields, 0), signature: at(fields, 1)};
@@ -185,18 +186,24 @@ export class ServiceClient {
     return chunks(at(await this.call('checkpoint/consistency', [number(fromSize), number(size)]), 0), 32);
   }
 
-  /** The proof of an account's state, or nothing while the service is making a checkpoint: ask again. */
-  async accountProof(accountId: Bytes): Promise<{proof: AccountProof; size: number} | undefined> {
+  /**
+   * The proof of an account's state under the checkpoint the service holds: the list as it stood
+   * at entry `seq`. Fetch the list with `deviceList(accountId, 0, seq + 1)` and give both to
+   * `acceptList`. Nothing is returned for an account that checkpoint does not cover yet: ask
+   * again after the next one.
+   */
+  async accountProof(accountId: Bytes): Promise<{proof: AccountProof; size: number; seq: number} | undefined> {
     const parts = await this.call('account/proof', [accountId]);
     const size = toNumber(at(parts, 0));
     if (size === 0) return undefined;
-    const ancestors = unframe(at(parts, 7)).map(item => {
+    const ancestors = unframe(at(parts, 8)).map(item => {
       const fields = unframe(item);
       return {key: at(fields, 0), value: at(fields, 1), sibling: at(fields, 2), right: toFlag(at(fields, 3))};
     });
     return {
       size,
-      proof: {lastEvent: at(parts, 1), mapRoot: at(parts, 2), inclusion: chunks(at(parts, 3), 32), value: at(parts, 4), left: at(parts, 5), right: at(parts, 6), ancestors},
+      seq: toNumber(at(parts, 1)),
+      proof: {lastEvent: at(parts, 2), mapRoot: at(parts, 3), inclusion: chunks(at(parts, 4), 32), value: at(parts, 5), left: at(parts, 6), right: at(parts, 7), ancestors},
     };
   }
 

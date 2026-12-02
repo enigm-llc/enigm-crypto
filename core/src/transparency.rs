@@ -128,7 +128,8 @@ pub fn verify_consistency(first_size: u64, second_size: u64, first_root: &Hash, 
     }
 }
 
-// The map: a binary search tree ordered by key.
+// The map: a binary search tree ordered by key. Clients check the ordering only; the log
+// builds it as a treap (see `map_priority`).
 
 pub fn map_empty() -> Hash {
     sha256(&[&frame(&[&label("kt empty")])])
@@ -136,6 +137,14 @@ pub fn map_empty() -> Hash {
 
 pub fn map_node(key: &Hash, value: &Hash, left: &Hash, right: &Hash) -> Hash {
     sha256(&[&frame(&[&label("kt node"), key, value, left, right])])
+}
+
+/// The priority of a key in the map. The map is the treap of its keys: a search tree by key
+/// in which every node has a higher priority than its children. Its shape then depends only
+/// on the keys it holds, so anyone who replays the log computes the same roots, and an
+/// insertion changes only the nodes on one path.
+pub fn map_priority(key: &Hash) -> Hash {
+    sha256(&[&frame(&[&label("kt priority"), key])])
 }
 
 /// One ancestor of the node a proof is about.

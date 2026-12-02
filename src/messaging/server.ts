@@ -86,6 +86,25 @@ export class LogOperator {
     return chunks(at(await this.run(Op.logConsistencyProof, [number(oldSize), concat(leaves)]), 0), 32);
   }
 
+  /**
+   * The hash of an inner node of the log tree, from its two children. With
+   * `mapNode` it lets a service keep the tree and the map in its database
+   * and change only one path per event, instead of passing every leaf.
+   */
+  async nodeHash(left: Bytes, right: Bytes): Promise<Bytes> {
+    return at(await this.run(Op.logNodeHash, [left, right]), 0);
+  }
+
+  /**
+   * The hash of a node of the account map and the priority of its key. The
+   * map is the treap of its keys: a search tree by key in which every node
+   * has a higher priority than its children. An absent child is `undefined`.
+   */
+  async mapNode(key: Bytes, value: Bytes, left?: Bytes, right?: Bytes): Promise<{hash: Bytes; priority: Bytes}> {
+    const parts = await this.run(Op.logMapNode, [key, value, left ?? new Uint8Array(), right ?? new Uint8Array()]);
+    return {hash: at(parts, 0), priority: at(parts, 1)};
+  }
+
   /** `entries` are the keys and values of the map, sorted by key. */
   async mapRoot(entries: readonly {tag: Bytes; value: Bytes}[]): Promise<Bytes> {
     return at(await this.run(Op.logMapRoot, [concat(entries.flatMap(entry => [entry.tag, entry.value]))]), 0);

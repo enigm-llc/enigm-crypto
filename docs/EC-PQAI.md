@@ -1163,6 +1163,18 @@ node  = SHA-256(frame(L("kt node"), key, value, left, right))
 empty = SHA-256(frame(L("kt empty")))
 ```
 
+The log builds the tree as the treap of its keys: every node has a higher
+priority than its children, where
+
+```
+priority = SHA-256(frame(L("kt priority"), key))
+```
+
+compared as a big-endian number, the lower key winning a tie. The shape
+then depends only on the keys the map holds: whoever replays the log
+computes the same roots, and an event changes the nodes of one path.
+Clients do not depend on the shape; they check the ordering.
+
 A membership proof gives the node's value and children and, for each
 ancestor, its key, value, sibling hash and side; it is checked against the
 ordering and has at most 256 steps.

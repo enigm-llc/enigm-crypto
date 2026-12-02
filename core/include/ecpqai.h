@@ -62,6 +62,8 @@ typedef struct ecpqai_session ecpqai_session;
 #define ECPQAI_OP_POLICY_ASSEMBLE 33
 #define ECPQAI_OP_PUBLISHED_KEY_VERIFY 34
 #define ECPQAI_OP_OBJECT_INSPECT 35
+#define ECPQAI_OP_LOG_NODE_HASH 36
+#define ECPQAI_OP_LOG_MAP_NODE 37
 #define ECPQAI_OP_CREATE 100
 #define ECPQAI_OP_JOIN 101
 #define ECPQAI_OP_OPEN 102

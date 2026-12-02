@@ -69,6 +69,8 @@ pub mod op {
     pub const POLICY_ASSEMBLE: u16 = 33;
     pub const PUBLISHED_KEY_VERIFY: u16 = 34;
     pub const OBJECT_INSPECT: u16 = 35;
+    pub const LOG_NODE_HASH: u16 = 36;
+    pub const LOG_MAP_NODE: u16 = 37;
 
     pub const CREATE: u16 = 100;
     pub const JOIN: u16 = 101;
@@ -494,6 +496,19 @@ pub fn verify(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
                     signatures.push((byte(parts.number(0)?)?, parts.bytes(1).to_vec()));
                 }
                 Ok(Results::default().bytes(&policy::Signed { policy: a.bytes(0).to_vec(), signatures }.encode()?).finish())
+            }
+            op::LOG_NODE_HASH => {
+                // left, right -> hash of the inner node of the log tree
+                let a = Arguments::parse(input, 2)?;
+                Ok(Results::default().bytes(&transparency::node_hash(&a.array(0)?, &a.array(1)?)).finish())
+            }
+            op::LOG_MAP_NODE => {
+                // key, value, left, right -> hash of the map node, priority of the key. An
+                // absent child is an empty field.
+                let a = Arguments::parse(input, 4)?;
+                let child = |index: usize| -> Result<Hash> { if a.bytes(index).is_empty() { Ok(transparency::map_empty()) } else { a.array(index) } };
+                let key: Hash = a.array(0)?;
+                Ok(Results::default().bytes(&transparency::map_node(&key, &a.array(1)?, &child(2)?, &child(3)?)).bytes(&transparency::map_priority(&key)).finish())
             }
             op::PUBLISHED_KEY_VERIFY => {
                 // kind (1 setup key, 2 receive key), identity key, key, signature
