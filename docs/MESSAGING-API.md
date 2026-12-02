@@ -313,6 +313,19 @@ const signed = await authority.assemble(policy, [
 Root key seeds are held offline by their holders. `sign` runs where the
 holder is; `assemble` needs no secret.
 
+`tools/ceremony.mjs` does the same from the command line, with no network:
+it makes root keys and the log key, shows their public keys, and encodes,
+signs, assembles and verifies a policy. Secret files are created readable
+by their owner only and are never overwritten.
+
+```sh
+node tools/ceremony.mjs root-new root.seed
+node tools/ceremony.mjs policy-encode policy.json policy.bin
+node tools/ceremony.mjs policy-sign root.seed policy.bin signature-0
+node tools/ceremony.mjs policy-assemble policy.bin policy.signed 0=signature-0 2=signature-2
+node tools/ceremony.mjs policy-verify policy.signed roots.json
+```
+
 This is what a browser or a server uses to check device lists, policies and
 checkpoints, and to exchange envelopes. In a browser the caller holds the
 private keys and supplies random bytes from `crypto.getRandomValues`. It
