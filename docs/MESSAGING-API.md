@@ -246,6 +246,40 @@ for (const report of await api.acceptances()) await client.accepted(report.devic
 An item without a message identifier goes to `receiveDetached`; one marked
 as deleted goes to `receiveDeleted`.
 
+### The driver
+
+`MessagingDriver` runs the protocol for a device in the order above, so an
+application does not have to: it keeps the policy and the checkpoint
+current, learns accounts from the log, sends (making the sessions that are
+missing), empties the queue, and does the upkeep. The application gives it
+time, its root keys, a place for the generation and two small values, and
+where events go.
+
+```ts
+import {MessagingDriver} from '@enigm/crypto/messaging';
+
+const driver = new MessagingDriver(client, api, {accountId, deviceId}, {
+  now: () => Date.now(),
+  roots,
+  saveGeneration: generation => keychain.write('generation', generation),
+  load: name => settings.get(name),
+  save: (name, value) => settings.set(name, value),
+  knows: accountId => contacts.has(accountId),
+  onMessage: message => inbox.add(message),
+  onListChange: (accountId, change) => chat.systemMessage(accountId, change),
+  onAlert: reason => alerts.show(reason),
+});
+
+await driver.learn(contact);                 // when a contact is added, and on a schedule
+await driver.send(conversation, [contact], content);
+await driver.pump();                         // on start, on a push, on a timer
+await driver.maintain(true);                 // daily, and after the queue is empty
+```
+
+`bind(deviceRowId)` ties the device to the signed-in session with
+`proveDevice`. Linking a device and scanning a verification code stay calls
+of `MessagingClient`, because the user takes part in them.
+
 ### For a service
 
 `LogOperator` builds the key transparency log and `PolicyAuthority` signs the

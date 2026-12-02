@@ -1,8 +1,9 @@
 // Two phones write to each other through a service: one runs this as 'first', the other as
-// 'second'. Each creates an account in the native core, publishes it, learns the other from
-// the transparency log and exchanges a message in each direction. The service is the local
-// one of the backend (tests/ecpqai/local-server.ts) or any deployment with the same API.
-const {MessagingClient, ServiceClient, nativeBridge, frame, unframe} = require('@enigm/crypto/messaging');
+// 'second'. Each creates an account in the native core and publishes it; from there the
+// library's driver does the work, as it does in an application: it learns the other account
+// from the transparency log, sends, and empties the queue. The service is the local one of the
+// backend (tests/ecpqai/local-server.ts) or any deployment with the same API.
+const {MessagingClient, MessagingDriver, ServiceClient, nativeBridge, frame, unframe} = require('@enigm/crypto/messaging');
 
 const CONVERSATION = new Uint8Array(16).fill(0xc0);
 const ACCOUNTS = {first: new Uint8Array(16).fill(0xa1), second: new Uint8Array(16).fill(0xb2)};
@@ -25,13 +26,13 @@ const request = (method, url, body, session) => new Promise((resolve, reject) =>
   xhr.send(body ? body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) : null);
 });
 
+// A dropped connection is tried again; so is an answer that says "not yet".
 async function until(what, attempt, seconds = 180) {
   for (let waited = 0; waited < seconds; waited += 1) {
     try {
       const result = await attempt();
       if (result !== undefined) return result;
     } catch (error) {
-      // A dropped connection is tried again; an answer the service gave is final only above 499.
       if (!error.network && (!error.status || error.status >= 500)) throw error;
     }
     await sleep(1000);
@@ -40,84 +41,56 @@ async function until(what, attempt, seconds = 180) {
 }
 
 export async function serviceCheck({role, url, directory, platform}, report = () => {}) {
-  const other = role === 'first' ? 'second' : 'first';
+  const other = ACCOUNTS[role === 'first' ? 'second' : 'first'];
   const accountId = ACCOUNTS[role];
-  const now = () => Date.now();
 
   report('creating the account');
   const {client, created} = await MessagingClient.create(nativeBridge(), {
     path: `${directory}/service-check-${Date.now()}.db`, storageKey: new Uint8Array(32).fill(7), knownGeneration: 0,
     deviceSecret: new Uint8Array(32).fill(role === 'first' ? 1 : 2), accountId,
-  }, now());
+  }, Date.now());
   const session = `${hex(accountId)}:${hex(created.deviceId)}`;
-  const api = new ServiceClient((operation, body) => request('POST', `${url}/ecpqai/v1/${operation}`, body, session));
+  const api = new ServiceClient((operation, body) => until('the service', () => request('POST', `${url}/ecpqai/v1/${operation}`, body, session), 20));
   await api.appendEntry(created.entry);
   await api.publishKey('setup', created.setupKey);
   await api.publishKey('receive', created.receiveKey);
-  // A real application has the root keys compiled in.
-  const roots = unframe(await request('GET', `${url}/dev/roots`));
-  await client.usePolicy(await api.policy(), roots, now());
   await request('POST', `${url}/dev/conversation`, frame([CONVERSATION, ACCOUNTS.first, ACCOUNTS.second]));
 
-  report('waiting for the other phone');
-  await until('the other account', () => api.deviceList(ACCOUNTS[other]).then(list => (list.entries.length ? list : undefined)));
-  let size = 0;
-  const learn = async () => {
-    await request('POST', `${url}/dev/publish`);
-    const proved = await until('a proof', () => api.accountProof(ACCOUNTS[other]), 30);
-    const checkpoint = await api.checkpoint();
-    await client.useCheckpoint(checkpoint.note, await api.consistency(size, checkpoint.size), now());
-    size = checkpoint.size;
-    const {entries} = await api.deviceList(ACCOUNTS[other], 0, proved.seq + 1);
-    await client.acceptList(ACCOUNTS[other], entries, proved.proof);
-    const peers = await client.recipients([ACCOUNTS[other]]);
-    for (const peer of peers) await client.acceptKeys(peer, await api.publishedKeys(peer), now());
-    return peers;
-  };
-  // The log may grow between the proof and the checkpoint while both phones register.
-  const peers = await until('the other account in the log', () => learn().catch(error => {
-    if (error.status) throw error;
-    return undefined;
-  }), 30);
-
-  const send = async body => {
-    const sent = await client.send(CONVERSATION, [ACCOUNTS[other]], {contentType: 1, sentAt: now(), body: utf8(body)}, now());
-    await api.putObject(sent.object, [ACCOUNTS[other]]);
-    await api.putPackets(sent.messageId, sent.packets);
-    if (sent.capsule) await api.putCapsule(sent.messageId, sent.capsule);
-  };
-  const receive = () => until('a message', async () => {
-    for (const item of await api.queue()) {
-      if (!item.messageId) {
-        await client.receiveDetached(item.from, item.packet, now());
-        await api.acknowledge(item.reference);
-        continue;
-      }
-      const received = await client.receive({
-        from: item.from, conversationId: item.conversationId, messageId: item.messageId, contentHash: item.contentHash,
-        packet: item.packet, knownAccount: true,
-      }, now());
-      await api.acknowledge(item.reference, received.capsule);
-      const content = await client.read(await api.object(item.messageId), item.conversationId, item.messageId, item.from);
-      return fromUtf8(content.body);
-    }
-    return undefined;
+  const heard = [];
+  const kept = new Map();
+  const driver = new MessagingDriver(client, api, {accountId, deviceId: created.deviceId}, {
+    now: () => Date.now(),
+    // A real application has the root keys compiled in.
+    roots: unframe(await request('GET', `${url}/dev/roots`)),
+    // A real application writes the generation next to the storage key, in the Keychain or the Keystore.
+    saveGeneration: async () => {},
+    load: async name => kept.get(name),
+    save: async (name, value) => { kept.set(name, value); },
+    knows: async () => true,
+    onMessage: async message => { heard.push(fromUtf8(message.content.body)); },
   });
 
-  let heard;
+  report('waiting for the other phone');
+  await until('the other account in the log', async () => {
+    // The witness job of a deployment; here the local service makes a checkpoint when asked.
+    await request('POST', `${url}/dev/publish`);
+    return driver.learn(other);
+  });
+
+  const receive = () => until('a message', async () => ((await driver.pump()) && heard.length ? heard[heard.length - 1] : undefined));
+  let result;
   if (role === 'first') {
     report('sending');
-    for (const peer of peers) await client.prepareSession(peer, now());
-    await send(`hello from ${platform}`);
+    await driver.send(CONVERSATION, [other], {contentType: 1, sentAt: Date.now(), body: utf8(`hello from ${platform}`)});
     report('waiting for the answer');
-    heard = await receive();
+    result = await receive();
   } else {
     report('waiting for a message');
-    heard = await receive();
+    result = await receive();
     report('answering');
-    for (const peer of peers) await client.prepareSession(peer, now());
-    await send(`hello back from ${platform}`);
+    await driver.send(CONVERSATION, [other], {contentType: 1, sentAt: Date.now(), body: utf8(`hello back from ${platform}`)});
   }
-  for (const accepted of await api.acceptances()) await client.accepted(accepted.device, accepted.epoch);
-  return `heard "${heard}"`;
+  await driver.pump();
+  await driver.maintain(true);
+  return `heard "${result}"`;
 }
