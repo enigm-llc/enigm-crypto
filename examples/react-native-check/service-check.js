@@ -1,8 +1,13 @@
 // Two phones write to each other through a service: one runs this as 'first', the other as
 // 'second'. Each creates an account in the native core and publishes it; from there the
 // library's driver does the work, as it does in an application: it learns the other account
-// from the transparency log, sends, and empties the queue. The service is the local one of the
-// backend (tests/ecpqai/local-server.ts) or any deployment with the same API.
+// from the transparency log, sends, and empties the queue.
+//
+// It is written for a development service: one that takes the session from the header
+// x-test-session ("<account hex>:<device hex>"), gives its root keys at GET /dev/roots, makes a
+// checkpoint at POST /dev/publish and is told who is in a conversation at POST
+// /dev/conversation. An application gets all of that from its login, its build and its
+// service instead.
 const {MessagingClient, MessagingDriver, ServiceClient, nativeBridge, frame, unframe} = require('@enigm/crypto/messaging');
 
 const CONVERSATION = new Uint8Array(16).fill(0xc0);
