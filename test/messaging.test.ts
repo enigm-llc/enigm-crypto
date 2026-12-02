@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
+import {spawn, spawnSync, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {createHash, createPrivateKey, createPublicKey, sign as signEd25519} from 'node:crypto';
-import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
@@ -637,6 +637,59 @@ test('a device proves to a service that it holds its identity key', {skip: skip 
     await assert.rejects(alice.client.proveDevice(new Uint8Array()), {status: 'input'});
   } finally {
     close();
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('the ceremony tool makes keys and a policy that clients accept', {skip: skipWasm || (existsSync(join(import.meta.dirname, '..', 'dist', 'messaging', 'index.js')) && existsSync(join(import.meta.dirname, '..', 'wasm', 'ecpqai-verify.wasm')) ? false : 'the package is not built')}, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ecpqai-ceremony-'));
+  const tool = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'tools', 'ceremony.mjs'), ...args], {cwd: directory, encoding: 'utf8'});
+  const field = (output: string, name: string) => output.split('\n').find(line => line.startsWith(`${name}: `))!.slice(name.length + 2);
+  try {
+    const roots = [0, 1, 2, 3].map(index => {
+      const made = tool('root-new', `root-${index}.seed`);
+      assert.equal(made.status, 0, made.stderr);
+      // A secret file is the owner's alone and is never written twice.
+      assert.equal(statSync(join(directory, `root-${index}.seed`)).mode & 0o777, 0o600);
+      assert.equal(tool('root-new', `root-${index}.seed`).status, 1);
+      assert.equal(field(tool('root-public', `root-${index}.seed`).stdout, 'public key'), field(made.stdout, 'public key'));
+      return field(made.stdout, 'public key');
+    });
+    assert.equal(new Set(roots).size, 4);
+    assert.equal(tool('log-new', 'log.seed').status, 0);
+    const log = tool('log-public', 'log.seed', 'keys.example/v2');
+    assert.match(field(log.stdout, 'for witnesses'), /^keys\.example\/v2\+[0-9a-f]{8}\+/);
+    const now = Date.now();
+    writeFileSync(join(directory, 'policy.json'), JSON.stringify({
+      serial: 1, issued: new Date(now - DAY).toISOString(), expires: new Date(now + 60 * DAY).toISOString(),
+      writeSuites: [1], readSuites: [1], minProtocolVersion: 1, deepStepDays: 0,
+      logKeys: [{origin: 'keys.example/v2', key: field(log.stdout, 'public key'), notBefore: now - DAY, notAfter: now + 60 * DAY}],
+      witnesses: [{name: 'w.example/one', operator: 1, type: 4, key: Buffer.alloc(32, 9).toString('base64')}],
+      quorum: 1, quorumPostQuantum: 0, quorumBoth: 0,
+    }));
+    writeFileSync(join(directory, 'roots.json'), JSON.stringify(roots));
+    assert.equal(tool('policy-encode', 'policy.json', 'policy.bin').status, 0);
+    assert.equal(tool('policy-sign', 'root-1.seed', 'policy.bin', 'signature-1').status, 0);
+    assert.equal(tool('policy-sign', 'root-3.seed', 'policy.bin', 'signature-3').status, 0);
+    // One signature is not enough; two are; a signature under the wrong index is not.
+    assert.equal(tool('policy-assemble', 'policy.bin', 'one.signed', '1=signature-1').status, 0);
+    assert.equal(tool('policy-verify', 'one.signed', 'roots.json').status, 1);
+    assert.equal(tool('policy-assemble', 'policy.bin', 'wrong.signed', '0=signature-1', '3=signature-3').status, 0);
+    assert.equal(tool('policy-verify', 'wrong.signed', 'roots.json').status, 1);
+    assert.equal(tool('policy-assemble', 'policy.bin', 'policy.signed', '1=signature-1', '3=signature-3').status, 0);
+    const verified = tool('policy-verify', 'policy.signed', 'roots.json');
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.match(verified.stdout, /^accepted: serial 1, expires /);
+
+    // A real client accepts it too.
+    const bridge = new ProcessBridge();
+    try {
+      const {client} = await MessagingClient.create(bridge, options(directory, 71), now);
+      await client.usePolicy(new Uint8Array(readFileSync(join(directory, 'policy.signed'))), roots.map(key => new Uint8Array(Buffer.from(key, 'base64'))), now);
+    } finally {
+      bridge.close();
+    }
+  } finally {
     rmSync(directory, {recursive: true, force: true});
   }
 });

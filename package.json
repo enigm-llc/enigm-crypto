@@ -93,6 +93,7 @@
     "wasm/ecpqai-verify.wasm",
     "ios/Ecpqai.mm",
     "messaging/package.json",
+    "tools/ceremony.mjs",
     "android/build.gradle",
     "android/CMakeLists.txt",
     "android/proguard-rules.pro",
