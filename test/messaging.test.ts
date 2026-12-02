@@ -656,6 +656,15 @@ test('the ceremony tool makes keys and a policy that clients accept', {skip: ski
       return field(made.stdout, 'public key');
     });
     assert.equal(new Set(roots).size, 4);
+    // A log that witnesses already know keeps its Ed25519 key, and with it the line they hold.
+    const known = createPrivateKey({key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 0x5a)]), format: 'der', type: 'pkcs8'});
+    const knownKey = createPublicKey(known).export({format: 'der', type: 'spki'}).subarray(12);
+    writeFileSync(join(directory, 'old-log.seed'), Buffer.alloc(32, 0x5a));
+    assert.equal(tool('log-continue', 'old-log.seed', 'continued.seed').status, 0);
+    assert.equal(statSync(join(directory, 'continued.seed')).mode & 0o777, 0o600);
+    const continued = field(tool('log-public', 'continued.seed', 'keys.example/v1').stdout, 'for witnesses');
+    const keyId = createHash('sha256').update('keys.example/v1').update('\n').update(Uint8Array.of(1)).update(knownKey).digest().subarray(0, 4).toString('hex');
+    assert.equal(continued, `keys.example/v1+${keyId}+${Buffer.concat([Uint8Array.of(1), knownKey]).toString('base64')}`);
     assert.equal(tool('log-new', 'log.seed').status, 0);
     const log = tool('log-public', 'log.seed', 'keys.example/v2');
     assert.match(field(log.stdout, 'for witnesses'), /^keys\.example\/v2\+[0-9a-f]{8}\+/);

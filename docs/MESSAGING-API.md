@@ -320,6 +320,7 @@ by their owner only and are never overwritten.
 
 ```sh
 node tools/ceremony.mjs root-new root.seed
+node tools/ceremony.mjs log-continue old-ed25519.seed log.seed   # a log witnesses already know
 node tools/ceremony.mjs policy-encode policy.json policy.bin
 node tools/ceremony.mjs policy-sign root.seed policy.bin signature-0
 node tools/ceremony.mjs policy-assemble policy.bin policy.signed 0=signature-0 2=signature-2

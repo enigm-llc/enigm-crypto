@@ -6,6 +6,8 @@
 //   root-new <seed-file>                         a root key; prints its public key
 //   root-public <seed-file>                      the public key of a root key
 //   log-new <seed-file>                          the key of a transparency log
+//   log-continue <ed25519-seed-file> <seed-file> the key of a log that witnesses already know: its
+//                                                Ed25519 key stays, the post-quantum half is new
 //   log-public <seed-file> <origin>              its public key, and the line witnesses need
 //   policy-encode <policy.json> <policy-file>    the policy to be signed
 //   policy-sign <seed-file> <policy-file> <signature-file>
@@ -71,6 +73,12 @@ const commands = {
     need(1);
     writeNew(args[0], new Uint8Array(randomBytes(LOG_SEED_BYTES)), true);
     process.stdout.write(`written ${args[0]}\n`);
+  },
+  async 'log-continue'() {
+    need(2);
+    // Witnesses know a log by its origin and its Ed25519 key. Keeping that key keeps the log.
+    writeNew(args[1], Buffer.concat([read(args[0], 32), randomBytes(32)]), true);
+    process.stdout.write(`written ${args[1]}\n`);
   },
   async 'log-public'() {
     need(2);

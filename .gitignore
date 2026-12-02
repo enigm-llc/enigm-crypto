@@ -16,3 +16,6 @@ wasm/
 android/src/main/jniLibs/
 android/build/
 android/.cxx/
+
+# Added by ggshield
+.cache_ggshield
