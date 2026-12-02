@@ -116,4 +116,13 @@ const commands = {
 };
 
 if (!commands[command]) fail(`unknown command; see the top of ${fileURLToPath(import.meta.url)}`);
-await commands[command]();
+try {
+  await commands[command]();
+} catch (error) {
+  if (error?.status === 'input') {
+    fail('refused: a value is outside what the protocol allows. A policy and each log key in it last at most 90 days; '
+      + 'a policy has 1 to 4 log keys and 1 to 32 witnesses with distinct keys; the quorum cannot exceed the operators listed.');
+  }
+  if (error?.status === 'rejected') fail('refused: it does not verify');
+  throw error;
+}
