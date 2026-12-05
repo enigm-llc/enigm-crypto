@@ -1,8 +1,11 @@
 import { sha256 } from "../../core/primitives.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { utf8, wipe, type RandomSource } from "../../core/index.js";
-import { decodeUtf8 } from "../../core/utf8.js";
-import { encodeBase64, decodeBase64 } from "../../core/base64.js";
+import {
+  encodeBase64,
+  decodeBase64,
+  decodeBase64Utf8,
+} from "../../core/base64.js";
 import {
   generateContentKey,
   encryptContent,
@@ -11,7 +14,7 @@ import {
 export type EnigmAttachment = { version: 2; nonce: string; ciphertext: string };
 export type EnigmAttachmentLimits = { maximumPlaintextBytes?: number };
 const attachmentLimit = (limits: EnigmAttachmentLimits): number => {
-  const maximum = limits.maximumPlaintextBytes ?? 50 * 1024 * 1024;
+  const maximum = limits.maximumPlaintextBytes ?? 8 * 1024 * 1024;
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 128 * 1024 * 1024)
     throw new Error("Invalid attachment size limit.");
   return maximum;
@@ -74,8 +77,8 @@ export const decryptEnigmAttachment = (
       },
       context
     );
-    // Mobile historically ignored whitespace in recovered base64 text.
-    plaintext = decodeBase64(decodeUtf8(encoded).replace(/\s/g, ""), maximum);
+    // Decode the legacy UTF-8 base64 payload without materializing whole strings.
+    plaintext = decodeBase64Utf8(encoded, maximum);
     if (
       expectedPlaintextSha256 !== undefined &&
       bytesToHex(sha256(plaintext)) !== expectedPlaintextSha256
