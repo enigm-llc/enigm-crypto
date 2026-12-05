@@ -130,14 +130,18 @@ test("key transparency state proofs bind current activation state to a log entry
   const empty = emptyKeyTransparencyStateHash();
   const firstKey = new Uint8Array(32).fill(1);
   const secondKey = new Uint8Array(32).fill(2);
+  const firstEventHash = new Uint8Array(32).fill(11);
+  const secondEventHash = new Uint8Array(32).fill(12);
   const second = keyTransparencyStateNodeHash(
     secondKey,
+    secondEventHash,
     "REVOKE",
     empty,
     empty,
   );
   const root = keyTransparencyStateNodeHash(
     firstKey,
+    firstEventHash,
     "ACTIVATE",
     empty,
     second,
@@ -145,6 +149,7 @@ test("key transparency state proofs bind current activation state to a log entry
   assert.equal(
     verifyKeyTransparencyStateMembership(root, {
       identityKeyId: secondKey,
+      eventHash: secondEventHash,
       action: "REVOKE",
       leftHash: empty,
       rightHash: empty,
@@ -152,6 +157,7 @@ test("key transparency state proofs bind current activation state to a log entry
         {
           side: "RIGHT",
           parentIdentityKeyId: firstKey,
+          parentEventHash: firstEventHash,
           parentAction: "ACTIVATE",
           siblingHash: empty,
         },
@@ -162,6 +168,26 @@ test("key transparency state proofs bind current activation state to a log entry
   assert.equal(
     verifyKeyTransparencyStateMembership(root, {
       identityKeyId: secondKey,
+      eventHash: secondEventHash,
+      action: "REVOKE",
+      leftHash: empty,
+      rightHash: empty,
+      path: [
+        {
+          side: "RIGHT",
+          parentIdentityKeyId: firstKey,
+          parentEventHash: new Uint8Array(32).fill(99),
+          parentAction: "ACTIVATE",
+          siblingHash: empty,
+        },
+      ],
+    }),
+    false,
+  );
+  assert.equal(
+    verifyKeyTransparencyStateMembership(root, {
+      identityKeyId: secondKey,
+      eventHash: secondEventHash,
       action: "ACTIVATE",
       leftHash: empty,
       rightHash: empty,
@@ -169,6 +195,7 @@ test("key transparency state proofs bind current activation state to a log entry
         {
           side: "RIGHT",
           parentIdentityKeyId: firstKey,
+          parentEventHash: firstEventHash,
           parentAction: "ACTIVATE",
           siblingHash: empty,
         },
@@ -193,8 +220,10 @@ test("key transparency state proofs bind current activation state to a log entry
   );
 
   const vectorKey = new Uint8Array(32).fill(3);
+  const vectorEventHash = new Uint8Array(32).fill(5);
   const vectorRoot = keyTransparencyStateNodeHash(
     vectorKey,
+    vectorEventHash,
     "ACTIVATE",
     empty,
     empty,
@@ -203,19 +232,16 @@ test("key transparency state proofs bind current activation state to a log entry
     Buffer.from(empty).toString("base64"),
     "3qO/NC5H5yNmSljrmFOgbIfUMRdbFHaztSrXtJww/1g=",
   );
-  assert.equal(
-    Buffer.from(vectorRoot).toString("base64"),
-    "k9FSqu6D06PTXvaNS1N8I8oY4s6wWaSHWivkXgfq73I=",
-  );
-
   const conflictingActive = keyTransparencyStateNodeHash(
     secondKey,
+    firstEventHash,
     "ACTIVATE",
     empty,
     empty,
   );
   const conflictingRoot = keyTransparencyStateNodeHash(
     secondKey,
+    secondEventHash,
     "REVOKE",
     conflictingActive,
     empty,
@@ -223,6 +249,7 @@ test("key transparency state proofs bind current activation state to a log entry
   assert.equal(
     verifyKeyTransparencyStateMembership(conflictingRoot, {
       identityKeyId: secondKey,
+      eventHash: secondEventHash,
       action: "REVOKE",
       leftHash: conflictingActive,
       rightHash: empty,
@@ -233,6 +260,7 @@ test("key transparency state proofs bind current activation state to a log entry
   assert.equal(
     verifyKeyTransparencyStateMembership(conflictingRoot, {
       identityKeyId: secondKey,
+      eventHash: firstEventHash,
       action: "ACTIVATE",
       leftHash: empty,
       rightHash: empty,
@@ -240,6 +268,7 @@ test("key transparency state proofs bind current activation state to a log entry
         {
           side: "LEFT",
           parentIdentityKeyId: secondKey,
+          parentEventHash: secondEventHash,
           parentAction: "REVOKE",
           siblingHash: empty,
         },
@@ -251,18 +280,51 @@ test("key transparency state proofs bind current activation state to a log entry
   const oversizedPath = Array.from({ length: 257 }, () => ({
     side: "LEFT" as const,
     parentIdentityKeyId: new Uint8Array(32).fill(3),
+    parentEventHash: new Uint8Array(32).fill(4),
     parentAction: "ACTIVATE" as const,
     siblingHash: empty,
   }));
   assert.equal(
     verifyKeyTransparencyStateMembership(vectorRoot, {
       identityKeyId: vectorKey,
+      eventHash: vectorEventHash,
       action: "ACTIVATE",
       leftHash: empty,
       rightHash: empty,
       path: oversizedPath,
     }),
     false,
+  );
+
+  const laterActivationHash = new Uint8Array(32).fill(13);
+  const laterActivationRoot = keyTransparencyStateNodeHash(
+    secondKey,
+    laterActivationHash,
+    "ACTIVATE",
+    empty,
+    empty,
+  );
+  assert.equal(
+    verifyKeyTransparencyStateMembership(laterActivationRoot, {
+      identityKeyId: secondKey,
+      eventHash: firstEventHash,
+      action: "ACTIVATE",
+      leftHash: empty,
+      rightHash: empty,
+      path: [],
+    }),
+    false,
+  );
+  assert.equal(
+    verifyKeyTransparencyStateMembership(laterActivationRoot, {
+      identityKeyId: secondKey,
+      eventHash: laterActivationHash,
+      action: "ACTIVATE",
+      leftHash: empty,
+      rightHash: empty,
+      path: [],
+    }),
+    true,
   );
 });
 

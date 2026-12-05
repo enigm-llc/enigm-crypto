@@ -54,6 +54,8 @@ proof. Integrators upgrading from `1.0.0` must pass `transparency` to `createEni
 - Reject ambiguous delimiter-bearing SDK protocol identifiers without changing valid wire bytes.
 - Count only witness signatures within the configured freshness window for new trust.
 - Require witness quorum members to use distinct keys and prevent the log key from satisfying quorum.
+- Bind key-transparency state nodes and proof paths to exact event payload commitments, preventing a
+  later same-key activation from authenticating an older account/device binding.
 - Reject ill-formed UTF-16 at cryptographic identifier boundaries and noncanonical framed suite tokens.
 - Resume one-time key consumption with durable session claims after storage or process interruption.
 - Authenticate recovery capsules before receive commits and reserve one-time key claims before a
@@ -73,5 +75,6 @@ proof. Integrators upgrading from `1.0.0` must pass `transparency` to `createEni
 - Document participant metadata exposure, history-recovery tradeoffs, runtime constraints and
   remaining prerequisites for publication and production use.
 
-This candidate is not an independently audited stable release. Existing wire versions and
-cryptographic transcripts are unchanged for valid supported inputs.
+This candidate is not an independently audited stable release. Messaging wire versions and
+cryptographic transcripts are unchanged for valid supported inputs. Key-transparency current-state
+roots and membership proofs use the event-bound v3 node transcript and must be regenerated.

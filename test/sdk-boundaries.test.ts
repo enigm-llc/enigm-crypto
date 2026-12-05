@@ -79,8 +79,8 @@ test('transparency trust configuration is immutable after verifier construction'
 test('oversized and malformed identity proofs cannot write trust',async()=>{
  for(const mutate of [
   (proof:ReturnType<typeof buildProof>['proof'])=>{proof.inclusionProof=Array(64).fill(encodeBase64(new Uint8Array(32)));},
-  (proof:ReturnType<typeof buildProof>['proof'])=>{proof.stateMembership.path=Array(129).fill({side:'LEFT',parentIdentityKeyCommitment:encodeBase64(new Uint8Array(32)),parentAction:'ACTIVATE',siblingHash:encodeBase64(new Uint8Array(32))});},
-  (proof:ReturnType<typeof buildProof>['proof'])=>{proof.stateMembership.path=[{side:'INVALID',parentIdentityKeyCommitment:encodeBase64(new Uint8Array(32)),parentAction:'ACTIVATE',siblingHash:encodeBase64(new Uint8Array(32))}];},
+  (proof:ReturnType<typeof buildProof>['proof'])=>{proof.stateMembership.path=Array(129).fill({side:'LEFT',parentIdentityKeyCommitment:encodeBase64(new Uint8Array(32)),parentEventPayloadCommitment:encodeBase64(new Uint8Array(32)),parentAction:'ACTIVATE',siblingHash:encodeBase64(new Uint8Array(32))});},
+  (proof:ReturnType<typeof buildProof>['proof'])=>{proof.stateMembership.path=[{side:'INVALID',parentIdentityKeyCommitment:encodeBase64(new Uint8Array(32)),parentEventPayloadCommitment:encodeBase64(new Uint8Array(32)),parentAction:'ACTIVATE',siblingHash:encodeBase64(new Uint8Array(32))}];},
  ]) {
   const {verifier,rows}=setup();const fixture=buildProof();mutate(fixture.proof);
   await assert.rejects(verifier.verifyIdentity({accountId:'local',...fixture}));assert.equal(rows.size,0);

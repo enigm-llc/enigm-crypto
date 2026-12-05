@@ -511,6 +511,7 @@ export const createEnigmTransparencyVerifier = (
     const membership = proof.stateMembership;
     if (
       membership.identityKeyCommitment !== proof.event.identityKeyCommitment ||
+      membership.eventPayloadCommitment !== proof.eventPayloadCommitment ||
       parseAction(membership.action) !== "ACTIVATE" ||
       membership.path.length > MAX_STATE_PROOF_NODES
     ) {
@@ -528,6 +529,10 @@ export const createEnigmTransparencyVerifier = (
           step.parentIdentityKeyCommitment,
           "STATE_PARENT_KEY"
         ),
+        parentEventHash: canonicalBase64(
+          step.parentEventPayloadCommitment,
+          "STATE_PARENT_EVENT"
+        ),
         parentAction: parseAction(step.parentAction),
         siblingHash: canonicalBase64(step.siblingHash, "STATE_SIBLING"),
       })
@@ -537,6 +542,10 @@ export const createEnigmTransparencyVerifier = (
         canonicalBase64(anchor.stateRoot, "ANCHOR_STATE_ROOT"),
         {
           identityKeyId: identityKeyCommitment,
+          eventHash: canonicalBase64(
+            membership.eventPayloadCommitment,
+            "STATE_EVENT"
+          ),
           action: "ACTIVATE",
           leftHash: canonicalBase64(membership.leftHash, "STATE_LEFT_HASH"),
           rightHash: canonicalBase64(membership.rightHash, "STATE_RIGHT_HASH"),
