@@ -80,7 +80,10 @@ node scripts/verify-release.mjs --tag v1.0.0
 `test:package` checks the tarball's ESM/CJS/React Native imports, modular exports, TypeScript
 consumer declarations, real offline npm installation and shipped examples. `release:check`
 checks manifest/lock identity, public file allowlist, documentation links/content and bundled
-licenses. `pack:verify` performs two clean output rebuilds under the same locked toolchain and
+licenses. Private names that must never ship are not stored in this repository: the
+`ENIGM_PRIVATE_MARKERS` repository secret (comma-separated) supplies them, and the release and
+publish workflows set `ENIGM_REQUIRE_PRIVATE_MARKERS=1` so a missing secret fails the release
+instead of skipping the check. `pack:verify` performs two clean output rebuilds under the same locked toolchain and
 compares tarball SHA-256 values; it does not prove equivalence across arbitrary toolchains.
 
 Only public docs, examples, source, compiled code/declarations and licenses may ship. Internal

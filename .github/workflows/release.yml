@@ -75,7 +75,11 @@ jobs:
         run: test -f ios/EnigmCryptoNative.xcframework/Info.plist
       - run: npm run test:runtime
       - run: npm run test:package
-      - run: npm run release:check
+      - name: Public package checks
+        run: npm run release:check
+        env:
+          ENIGM_PRIVATE_MARKERS: ${{ secrets.ENIGM_PRIVATE_MARKERS }}
+          ENIGM_REQUIRE_PRIVATE_MARKERS: '1'
       - run: npm run pack:verify
       - run: |
           mkdir release
