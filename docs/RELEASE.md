@@ -18,10 +18,10 @@ The repository prepares two processes:
 
 - `release.yml` validates a version-matching tag on main, verifies/builds the package, attests the
   tarball and SBOM, and creates a GitHub release with those artifacts.
-- `publish.yml` is manually dispatched for a reviewed version-matching tag on main. It rebuilds
-  with the locked dependencies, runs the release checks, verifies the downloaded checksum,
-  attests the exact tarball/SBOM, then submits that tarball through npm trusted publishing to
-  the staging area. It does not directly make the candidate version public.
+- `publish.yml` is manually dispatched for a reviewed version-matching tag on main. It downloads
+  the protected GitHub release assets without rebuilding them, verifies their recorded checksums
+  and the tarball's `release.yml` provenance, then submits that exact tarball through npm trusted
+  publishing to the staging area. It does not directly make the candidate version public.
 
 No workflow is run merely by editing this document. Do not dispatch staging, create a tag,
 merge a release commit or approve a package without release authorization.
@@ -128,8 +128,9 @@ published version. A wrong public release requires a new version and an appropri
 
 ## iOS native framework
 
-`ios/EnigmCryptoNative.xcframework` is a build output, never committed. The release and staging
-workflows build it in the `ios-native` job (macOS, pinned Rust 1.99.0) after the shared
-JS→Rust vectors pass, then the packing job downloads it and refuses to pack without it, so the
-attested tarball always contains the reviewed native engine. A tarball without the framework
-still works (the library falls back to its JavaScript engine) but must not be published.
+`ios/EnigmCryptoNative.xcframework` is a build output, never committed. The release workflow builds
+it in the `ios-native` job (macOS, pinned Rust 1.99.0) after the shared JS→Rust vectors pass, then
+the packing job downloads it and refuses to pack without it, so the attested tarball always contains
+the reviewed native engine. The staging workflow consumes that protected tarball without rebuilding
+the framework. A tarball without the framework still works (the library falls back to its JavaScript
+engine) but must not be published.
