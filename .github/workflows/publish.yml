@@ -35,6 +35,8 @@ jobs:
       - run: cargo +1.99.0 test --manifest-path native/Cargo.toml --release --locked
       - name: Bridge bounds checks (sanitized)
         run: npm run test:bridge
+      - name: JSI bridge in Hermes (sanitized)
+        run: bash scripts/test-jsi-bridge.sh
       - name: Release gate - no known Rust advisories
         run: |
           cargo +1.99.0 install cargo-audit --version 0.23.0 --locked

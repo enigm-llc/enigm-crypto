@@ -75,6 +75,12 @@ npm run pack:verify
 npm run --silent sbom > enigm-crypto.cdx.json
 npm pack --dry-run
 node scripts/verify-release.mjs --tag v1.0.0
+# Native engine and iOS bridge (macOS, Rust 1.99.0):
+npm run test:native
+npm run test:bridge
+npm run test:jsi-bridge
+cargo +1.99.0 install cargo-audit --version 0.23.0 --locked
+cargo +1.99.0 audit --file native/Cargo.lock
 ```
 
 `test:package` checks the tarball's ESM/CJS/React Native imports, modular exports, TypeScript
