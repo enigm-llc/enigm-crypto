@@ -10,6 +10,7 @@ import {
 } from './ratchet.js';
 import {
   PROTOCOL_VERSION,
+  type ChainState,
   type RandomSource,
   type SessionRole,
   type SessionState,
@@ -24,6 +25,18 @@ const sessionContext = (context: Uint8Array, epoch: number): Uint8Array =>
 
 const directionalContext = (context: Uint8Array, direction: 'initiator' | 'responder'): Uint8Array =>
   frame(context, utf8(direction));
+
+const cloneChainState = (state: ChainState): ChainState => ({
+  ...state,
+  chainId: clone(state.chainId),
+  chainKey: clone(state.chainKey),
+});
+
+const cloneSkippedMessageKey = (skipped: SkippedMessageKey): SkippedMessageKey => ({
+  ...skipped,
+  chainId: clone(skipped.chainId),
+  messageKey: clone(skipped.messageKey),
+});
 
 const deriveEpochSecrets = (
   masterSecret: Uint8Array,
@@ -111,7 +124,17 @@ export const sessionEncrypt = (
     sessionContext(context, state.epoch),
     randomSource,
   );
-  return { message: encrypted.message, next: { ...state, send: encrypted.next } };
+  return {
+    message: encrypted.message,
+    next: {
+      ...state,
+      sessionId: clone(state.sessionId),
+      rootKey: clone(state.rootKey),
+      send: encrypted.next,
+      receive: cloneChainState(state.receive),
+      skipped: state.skipped.map(cloneSkippedMessageKey),
+    },
+  };
 };
 
 const skippedIndex = (skipped: readonly SkippedMessageKey[], message: RatchetCiphertext): number =>
@@ -132,11 +155,18 @@ export const sessionDecrypt = (
       message,
       sessionContext(context, state.epoch),
     );
-    wipe(existing.messageKey);
-    return {
-      plaintext,
-      next: { ...state, skipped: state.skipped.filter((_, index) => index !== existingIndex) },
+    const next: SessionState = {
+      ...state,
+      sessionId: clone(state.sessionId),
+      rootKey: clone(state.rootKey),
+      send: cloneChainState(state.send),
+      receive: cloneChainState(state.receive),
+      skipped: state.skipped
+        .filter((_, index) => index !== existingIndex)
+        .map(cloneSkippedMessageKey),
     };
+    wipe(existing.messageKey);
+    return { plaintext, next };
   }
   if (!equal(message.chainId, state.receive.chainId) || message.counter < state.receive.counter) {
     throw new Error('Replayed or unknown session message.');
@@ -158,8 +188,11 @@ export const sessionDecrypt = (
       plaintext: decrypted.plaintext,
       next: {
         ...state,
+        sessionId: clone(state.sessionId),
+        rootKey: clone(state.rootKey),
+        send: cloneChainState(state.send),
         receive: decrypted.next,
-        skipped: [...state.skipped, ...advanced.skipped],
+        skipped: [...state.skipped.map(cloneSkippedMessageKey), ...advanced.skipped],
       },
     };
   } catch (error) {

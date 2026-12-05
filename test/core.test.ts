@@ -65,6 +65,7 @@ import {
   verifyRfc6962Inclusion,
   encodeC2spWitnessTimestamp,
   wipe,
+  wipeSession,
 } from "../src/index.ts";
 
 const future = () => Date.now() + 60_000;
@@ -504,6 +505,80 @@ test("device session supports bounded out-of-order delivery and rejects replay",
   bob = openedSecond.next;
   assert.equal(new TextDecoder().decode(openedSecond.plaintext), "one");
   assert.throws(() => sessionDecrypt(bob, first.message, context), /Replayed/);
+});
+
+test("session successors own secrets across predecessor wipes", () => {
+  const root = new Uint8Array(32).fill(29);
+  const context = utf8("conversation:owned-session-state");
+  let initiator = initializeSession(root, context, "initiator");
+  let responder = initializeSession(root, context, "responder");
+
+  const first = sessionEncrypt(initiator, utf8("zero"), context);
+  assert.notStrictEqual(first.next.rootKey, initiator.rootKey);
+  assert.notStrictEqual(first.next.receive.chainKey, initiator.receive.chainKey);
+  wipeSession(initiator);
+  initiator = first.next;
+
+  const second = sessionEncrypt(initiator, utf8("one"), context);
+  wipeSession(initiator);
+  initiator = second.next;
+  const third = sessionEncrypt(initiator, utf8("two"), context);
+  wipeSession(initiator);
+  initiator = third.next;
+
+  const openedThird = sessionDecrypt(responder, third.message, context);
+  assert.notStrictEqual(openedThird.next.rootKey, responder.rootKey);
+  assert.notStrictEqual(openedThird.next.send.chainKey, responder.send.chainKey);
+  wipeSession(responder);
+  responder = openedThird.next;
+  assert.equal(new TextDecoder().decode(openedThird.plaintext), "two");
+  assert.equal(responder.skipped.length, 2);
+
+  const reply = sessionEncrypt(responder, utf8("reply"), context);
+  assert.notStrictEqual(reply.next.rootKey, responder.rootKey);
+  assert.notStrictEqual(reply.next.receive.chainKey, responder.receive.chainKey);
+  assert.notStrictEqual(
+    reply.next.skipped[0]!.messageKey,
+    responder.skipped[0]!.messageKey,
+  );
+  assert.notStrictEqual(
+    reply.next.skipped[1]!.messageKey,
+    responder.skipped[1]!.messageKey,
+  );
+  wipeSession(responder);
+  responder = reply.next;
+
+  const openedReply = sessionDecrypt(initiator, reply.message, context);
+  wipeSession(initiator);
+  initiator = openedReply.next;
+  assert.equal(new TextDecoder().decode(openedReply.plaintext), "reply");
+
+  const retainedSkippedKey = responder.skipped[1]!.messageKey;
+  const openedFirst = sessionDecrypt(responder, first.message, context);
+  assert.equal(openedFirst.next.skipped.length, 1);
+  assert.notStrictEqual(openedFirst.next.rootKey, responder.rootKey);
+  assert.notStrictEqual(openedFirst.next.send.chainKey, responder.send.chainKey);
+  assert.notStrictEqual(openedFirst.next.receive.chainKey, responder.receive.chainKey);
+  assert.notStrictEqual(openedFirst.next.skipped[0]!.messageKey, retainedSkippedKey);
+  wipeSession(responder);
+  responder = openedFirst.next;
+  assert.equal(new TextDecoder().decode(openedFirst.plaintext), "zero");
+
+  const openedSecond = sessionDecrypt(responder, second.message, context);
+  wipeSession(responder);
+  responder = openedSecond.next;
+  assert.equal(new TextDecoder().decode(openedSecond.plaintext), "one");
+  assert.equal(responder.skipped.length, 0);
+
+  wipe(
+    root,
+    openedThird.plaintext,
+    openedReply.plaintext,
+    openedFirst.plaintext,
+    openedSecond.plaintext,
+  );
+  wipeSession(initiator);
+  wipeSession(responder);
 });
 
 test("retained rekey state cannot reconstruct an erased directional chain", () => {
