@@ -9,18 +9,21 @@ share. Do not include production keys, user data or provider credentials.
 
 ## Supported versions
 
-No final release is currently published. `1.0.0` is the planned first final release; the development
-source has no production stability or support guarantee. After publication, the latest final release
-is supported; older releases require an explicit support commitment.
+No release is published to npm yet. `1.0.0` exists only as a GitHub release; its iOS JSI bridge
+accepted non-finite view bounds, so it is unsupported and must not be deployed. `1.0.1` is the next
+planned release. The development source has no production stability or support guarantee. After
+publication, the latest final release is supported; older releases require an explicit support
+commitment.
 
 ## Cryptographic claims
 
 The implemented primitive components follow FIPS 203 and FIPS 204 through pinned
 `@noble/post-quantum` dependencies. This package is not a validated FIPS 140-3 cryptographic
 module. JavaScript secret-key operations also require a dedicated side-channel assessment before
-high-risk production deployment. There is no pluggable native cryptographic engine in this package. A native implementation would
-require its own review and interoperability evidence; storage/entropy adapters are not replacements
-for the cryptographic implementation.
+high-risk production deployment. On React Native iOS an optional native engine (Rust, through a JSI
+binding) runs the same primitives after a known-answer self-test; it is covered by shared vectors and
+by sanitized Hermes bridge tests, but like the JavaScript engine it has not been independently
+audited. Storage/entropy adapters are not replacements for the cryptographic implementation.
 
 ## Stable release requirements
 

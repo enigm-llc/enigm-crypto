@@ -1,6 +1,6 @@
 {
   "name": "@enigm/crypto",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Modular TypeScript hybrid cryptography SDK with portable Enigm messaging and key transparency",
   "sideEffects": false,
   "keywords": [
