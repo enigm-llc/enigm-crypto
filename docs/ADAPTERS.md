@@ -45,6 +45,41 @@ retains a bounded copy of completed key/claim identifiers to reject reuse before
 is committed. Last-resort bundles are not consumed.
 Serialize complete receive operations by local account as an additional host-side control.
 
+## Adapter conformance
+
+Before enabling messaging, run the shipped checks against the production adapters, on each target
+device and OS version, from the app's own test build, using a disposable account and namespace:
+
+```ts
+import {
+  verifySecureStateStoreConformance, verifyDeviceKeyStoreConformance,
+} from '@enigm/crypto/sdk';
+
+await verifySecureStateStoreConformance(secureStore, { namespace: 'enigm-conformance' });
+await verifyDeviceKeyStoreConformance(deviceKeys, { accountId: 'enigm-conformance' });
+```
+
+They reject with `AdapterConformanceError` (whose `report` lists every failed check) when records
+are lost, truncated or merged, `exclusive` lets operations for one account overlap or loses
+read-modify-write updates, a failed operation keeps the lock, loads share private key buffers
+(the SDK wipes them after use), or session claims are not idempotent and exclusive. The device
+check claims and consumes one one-time key of that account.
+
+These checks run in one process and cannot prove the remaining properties. Verify them on device
+and keep the evidence with each release:
+
+- **Crash atomicity:** terminate the app (and power-cycle the device) repeatedly while it writes
+  large session records; every record afterwards must parse and equal either the old or new value.
+- **Cross-process locking:** when an extension (notification service, share extension) shares the
+  records, run conflicting operations from both processes and confirm `exclusive` serializes them.
+- **Backup and restore:** session, trust and key records must not be restored onto a device from a
+  backup or another device, which would roll back ratchets and transparency checkpoints. On iOS use
+  Keychain items with a `…ThisDeviceOnly` accessibility class (or files excluded from backup and
+  protected with complete file protection); on Android exclude them from Auto Backup and device
+  transfer. After a restore, the app must re-establish sessions and trust explicitly.
+- **No duplicates after a crash:** interrupt receives between decrypt and acknowledgement and confirm
+  each delivery is processed once and no one-time key is used by two sessions.
+
 ## Transparency and transport
 
 Pin a trusted base64 Ed25519 log key, checkpoint origin, named witness keys and quorum.

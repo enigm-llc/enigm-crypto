@@ -115,7 +115,10 @@ preserve UTF-8 base64 inside the encrypted payload; this is not a streaming file
 
 ## Security and integration boundaries
 
-- Verify public keys against account/device ownership and a complete witnessed transparency proof.
+- Supply each new recipient's complete witnessed transparency proof; the message SDK verifies it before
+  sealing and rejects missing, stale or mismatched proofs.
+- Run the shipped [adapter conformance checks](docs/ADAPTERS.md#adapter-conformance) on device and keep
+  backup-restore, crash and cross-process evidence before enabling messaging.
 - Keep private identities, prekeys, session and recovery state in account/device-scoped secure storage.
 - Implement idempotent per-session one-time-key claims and retain their tombstones for delayed retries.
 - Serialize complete receive operations in addition to the SDK's durable pending-consumption journal.
