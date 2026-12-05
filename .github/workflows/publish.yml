@@ -14,40 +14,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ios-native:
-    if: github.repository == 'enigm-llc/enigm-crypto'
-    # Builds the iOS dynamic framework that ships in the tarball (macOS + Xcode required).
-    permissions:
-      contents: read
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: refs/tags/${{ inputs.release_tag }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 20.19.0
-      - run: npm ci --ignore-scripts
-      - run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
-      - run: mkdir -p native/target && node --import tsx native/vectors/generate.ts > native/target/vectors.json
-      - run: cargo +1.99.0 test --manifest-path native/Cargo.toml --release --locked
-      - run: bash scripts/build-ios-native.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ios-native
-          path: ios/EnigmCryptoNative.xcframework
-          if-no-files-found: error
-          retention-days: 7
-
-  build:
-    needs: ios-native
+  prepare:
     if: github.repository == 'enigm-llc/enigm-crypto'
     permissions:
+      attestations: read
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - name: Validate tag syntax
         env:
@@ -56,46 +29,35 @@ jobs:
         run: |
           test "$DISPATCH_REF" = "refs/tags/$RELEASE_TAG"
           [[ "$RELEASE_TAG" =~ ^v[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: refs/tags/${{ inputs.release_tag }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Require reviewed tag commit on main
+      - name: Download protected release artifacts
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor HEAD origin/main
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
-          node scripts/verify-release.mjs --tag "$RELEASE_TAG"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24.20.0
-      - run: npm ci --ignore-scripts
-      - run: npm audit --audit-level=high
-      - run: npm audit signatures
-      - run: npm run check
-      - run: npm test
-      - run: npm run examples
-      - run: npm run benchmark
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ios-native
-          path: ios/EnigmCryptoNative.xcframework
-      - name: Require the iOS native framework in the tarball
-        run: test -f ios/EnigmCryptoNative.xcframework/Info.plist
-      - run: npm run test:runtime
-      - run: npm run test:package
-      - run: npm run release:check
-      - run: npm run pack:verify
-      - name: Prepare exact reviewed artifacts
-        run: |
+          set -euo pipefail
           mkdir release
-          npm pack --ignore-scripts --pack-destination release
-          npm run --silent sbom > release/enigm-crypto.cdx.json
+          gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir release
+      - name: Verify protected release payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
           cd release
-          sha256sum ./*.tgz ./enigm-crypto.cdx.json > SHA256SUMS
+          test -f SHA256SUMS
+          test -f enigm-crypto.cdx.json
+          set -- ./*.tgz
+          test "$#" -eq 1
+          test -f "$1"
+          sha256sum --check --strict SHA256SUMS
+          gh attestation verify "$1" \
+            --repo "$GH_REPO" \
+            --predicate-type "https://slsa.dev/provenance/v1" \
+            --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$RELEASE_TAG" \
+            --source-digest "$RELEASE_SHA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: npm-release
@@ -104,7 +66,7 @@ jobs:
           retention-days: 7
 
   stage:
-    needs: build
+    needs: prepare
     environment: npm-release
     permissions:
       contents: read
@@ -140,6 +102,7 @@ jobs:
       - name: Stage exact tarball with npm OIDC
         working-directory: release
         run: |
-          set -- *.tgz
+          set -- ./*.tgz
           test "$#" -eq 1
+          test -f "$1"
           npm stage publish "$1" --ignore-scripts --access public --tag latest --registry https://registry.npmjs.org
