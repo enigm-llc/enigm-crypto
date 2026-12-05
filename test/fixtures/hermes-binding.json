@@ -5,5 +5,58 @@
     "accountCommitment": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
     "deviceCommitment": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
     "bindingSignature": "7qNUyzGW6LsSvIx0rOQONg5IFUBUBgybohxDfKfoBHtwjFWeCDpqr79qAnqF7Nm02Ib9Abj2pegwgNZtrVfPDA=="
+  },
+  "transparency": {
+    "origin": "keys.localhost/v1",
+    "nowMs": 1800000000000,
+    "witness": {
+      "name": "witness.test/v1",
+      "publicKey": "C1E62bSSQBXKCQLtB5BE06xdvsIwbwaUjBDajrbjny0="
+    },
+    "bobProof": {
+      "sequence": 1,
+      "leafIndex": 0,
+      "eventCommitment": "NojzrOUoom49TxNORwACQBuBeQJg2NM/auBCYM4sysc=",
+      "eventPayloadCommitment": "Ih07mJbpUF4Ga8AXoYtLCLmxzj9oREucHF4Phnyt1bE=",
+      "stateRoot": "hL9VDd6hUIce2HM8GuqHE6VL/zGQXmTRYdPDOkhRzVE=",
+      "treeSize": 1,
+      "rootHash": "8R+3/7DAwTTXxipCvaq63ko8aUhaponKRz/Fwg67hjU=",
+      "inclusionProof": [],
+      "signedCheckpoint": "keys.localhost/v1\n1\n8R+3/7DAwTTXxipCvaq63ko8aUhaponKRz/Fwg67hjU=\n\n— keys.localhost/v1 qG6slJq44Rv6zU1mZQw3o/alIhqGqgKiGD0mYg3KhmZXPaajP56JZu9Z4ewkyPvKL95AUrq67/aghoG1BMSJcU93bgI=\n",
+      "witnessCosignatures": [
+        "— witness.test/v1 rfoZQgAAAABrSdIAEW0EhwVSRMhXOANcZt4n1w+Zq3zMHGI6CIBdjcDlm+i7GoV5bORiwJDwvyaV9fvnxzJbMgF6E9zogBCfEyG1Bg==\n"
+      ],
+      "bindingSignature": "UZ6Hb0PqrkccAxoaV/20Zo+MOG+TxFQWMMnIewyREIGIszjtD8C3LuRrgOG2wTA1Gp+zDpY7cHm0oUQMvbpuDw==",
+      "event": {
+        "sequence": 1,
+        "previousEventHash": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "accountCommitment": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        "deviceCommitment": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+        "identityKeyCommitment": "wK2YS8EcaHeOtRjZx2a8ncQdiBMCKZNdb8wg2yg8Gck=",
+        "action": "ACTIVATE",
+        "occurredAt": "1970-01-01T00:00:01.100Z"
+      },
+      "stateAnchor": {
+        "sequence": 1,
+        "leafIndex": 0,
+        "eventCommitment": "NojzrOUoom49TxNORwACQBuBeQJg2NM/auBCYM4sysc=",
+        "eventPayloadCommitment": "Ih07mJbpUF4Ga8AXoYtLCLmxzj9oREucHF4Phnyt1bE=",
+        "stateRoot": "hL9VDd6hUIce2HM8GuqHE6VL/zGQXmTRYdPDOkhRzVE=",
+        "treeSize": 1,
+        "rootHash": "8R+3/7DAwTTXxipCvaq63ko8aUhaponKRz/Fwg67hjU=",
+        "inclusionProof": [],
+        "signedCheckpoint": "keys.localhost/v1\n1\n8R+3/7DAwTTXxipCvaq63ko8aUhaponKRz/Fwg67hjU=\n\n— keys.localhost/v1 qG6slJq44Rv6zU1mZQw3o/alIhqGqgKiGD0mYg3KhmZXPaajP56JZu9Z4ewkyPvKL95AUrq67/aghoG1BMSJcU93bgI=\n",
+        "witnessCosignatures": [
+          "— witness.test/v1 rfoZQgAAAABrSdIAEW0EhwVSRMhXOANcZt4n1w+Zq3zMHGI6CIBdjcDlm+i7GoV5bORiwJDwvyaV9fvnxzJbMgF6E9zogBCfEyG1Bg==\n"
+        ]
+      },
+      "stateMembership": {
+        "identityKeyCommitment": "wK2YS8EcaHeOtRjZx2a8ncQdiBMCKZNdb8wg2yg8Gck=",
+        "action": "ACTIVATE",
+        "leftHash": "3qO/NC5H5yNmSljrmFOgbIfUMRdbFHaztSrXtJww/1g=",
+        "rightHash": "3qO/NC5H5yNmSljrmFOgbIfUMRdbFHaztSrXtJww/1g=",
+        "path": []
+      }
+    }
   }
 }

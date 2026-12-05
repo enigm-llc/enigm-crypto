@@ -575,6 +575,8 @@ export const createEnigmTransparencyVerifier = (
   };
 
   return {
+    /** Canonical log public key this verifier trusts; message clients require it to match. */
+    logPublicKey: encodeBase64(logPublicKey),
     verifyIdentityBinding: verifyIdentityBindingEnigmV2,
     verifyIdentity: verifyIdentityKeyTransparencyEnigmV2,
     deleteState: deleteKeyTransparencyStateEnigmV2,

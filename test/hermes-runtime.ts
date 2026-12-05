@@ -83,8 +83,14 @@ const runSdk = async (): Promise<void> => {
   const sessions = api.createEnigmSessionClient({randomSource:entropy,store:{
     read:id=>Promise.resolve(rows.get(id)??null),write:(id,value)=>{rows.set(id,value);return Promise.resolve();},delete:id=>{rows.delete(id);return Promise.resolve();},exclusive:(_id,action)=>action(),
   }});
-  const messages = api.createEnigmMessageClient({device,sessions,randomSource:entropy,logPublicKey:binding.logPublicKey});
-  const target={userId:'bob',deviceId:'bob-device',encodedIdentity:await device.publicIdentityEncoded('bob'),encodedBundle:api.encodeBase64(api.encodePublicKemBundle(api.publicKemBundle(bundles.bob))),identityKeyId:api.encodeBase64(sdkBob.keyId)};
+  const transparencyRows = new Map<string,string>();
+  const transparency = api.createEnigmTransparencyVerifier({
+    store:{read:id=>Promise.resolve(transparencyRows.get(id)??null),write:(id,value)=>{transparencyRows.set(id,value);return Promise.resolve();},delete:id=>{transparencyRows.delete(id);return Promise.resolve();},exclusive:(_id,action)=>action()},
+    logPublicKey:binding.logPublicKey,origin:binding.transparency.origin,witnesses:[binding.transparency.witness],quorum:1,
+    now:()=>binding.transparency.nowMs,fetchConsistencyProof:()=>Promise.reject(new Error('unexpected consistency fetch')),
+  });
+  const messages = api.createEnigmMessageClient({device,sessions,randomSource:entropy,logPublicKey:binding.logPublicKey,transparency});
+  const target={userId:'bob',deviceId:'bob-device',encodedIdentity:await device.publicIdentityEncoded('bob'),encodedBundle:api.encodeBase64(api.encodePublicKemBundle(api.publicKemBundle(bundles.bob))),identityKeyId:api.encodeBase64(sdkBob.keyId),transparencyProof:binding.transparency.bobProof};
   const roundTrip = async (messageId: string): Promise<void> => {
     const plaintext=api.utf8(`Hermes texto 😀 ${messageId}`);
     const encrypted=await messages.encryptMessage({accountId:'alice',conversationId:'hermes',messageId,senderDeviceId:'alice-device',senderBinding:binding.senderBinding,plaintext,targets:[target]});
@@ -94,6 +100,6 @@ const runSdk = async (): Promise<void> => {
   await roundTrip('established');
   check(consumed===1);
   check(globalThis.TextEncoder === undefined && globalThis.TextDecoder === undefined);
-  (globalThis as unknown as {print:(value:string)=>void}).print('Hermes SDK: authenticated text bootstrap and established sessions passed.');
+  (globalThis as unknown as {print:(value:string)=>void}).print('Hermes SDK: transparency-verified bootstrap and established sessions passed.');
 };
 await runSdk();

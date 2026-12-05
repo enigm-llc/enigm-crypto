@@ -35,6 +35,12 @@ verify, X25519, SHA-256/512, HMAC/HKDF-SHA512 and AES-256-GCM, exposed as a sync
   JavaScript engine, including Ed25519 edge cases (torsion, small-order R and A, non-canonical
   encodings, S ≥ ℓ), X25519 low-order and non-canonical u, AES-GCM tag rejection and ML-KEM
   implicit rejection.
+- The JSI binding validates every view against its real `ArrayBuffer` before taking a pointer:
+  offsets and lengths must be finite, integral, non-negative and in range, and all arguments are
+  read before any pointer is resolved. `npm run test:jsi-bridge` (macOS; CI job `jsi-bridge` and the
+  release gate) runs the shipped binding inside a real Hermes runtime with the native engine under
+  AddressSanitizer and UndefinedBehaviorSanitizer, including forged NaN/infinite/fractional views,
+  proxies and getters; `npm run test:bridge` unit-tests the bounds check on any platform.
 
 Measured on a physical iPhone (Hermes, debug build, 25 envelopes of 64 bytes): `open` 23 ms
 versus 5.5 s with the JavaScript engine, `seal` 36 ms versus 8.7 s, identity plus KEM bundle

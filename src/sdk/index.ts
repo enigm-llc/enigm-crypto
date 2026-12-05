@@ -7,3 +7,4 @@ export * from "./enigm-v2/messages.js";
 export * from "./enigm-v2/device-keys.js";
 export type { DeviceKeyStore } from "../adapters/device-keys.js";
 export * from "./enigm-v2/identity-binding.js";
+export * from "./enigm-v2/conformance.js";
