@@ -136,6 +136,10 @@ export type SkippedMessageKey = {
 
 export type SessionRole = 'initiator' | 'responder';
 
+/**
+ * Session transitions return a state that independently owns every nested buffer, allowing the
+ * predecessor state to be wiped immediately without changing the successor.
+ */
 export type SessionState = {
   version: typeof PROTOCOL_VERSION;
   sessionId: Uint8Array;
