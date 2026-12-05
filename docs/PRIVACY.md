@@ -35,6 +35,34 @@ real names, contact addresses or provider identities in identifiers or associate
 serialized state, recovery capsules, keys, message contents or identity lookup responses. The
 library does not enforce a product's retention policy or guarantee deletion from recipients/backups.
 
+## Describing these guarantees
+
+Statements consistent with this release:
+
+- Message and attachment content is end-to-end encrypted with hybrid post-quantum key establishment
+  (ML-KEM-768 with X25519) and hybrid signatures (ML-DSA-65 with Ed25519).
+- New conversations start only with recipient keys proven current in a witnessed key-transparency log.
+- History recovery is a deliberate feature: devices that retain recovery state can decrypt past
+  messages again, so compromise of that state exposes the history it covers.
+
+Do not claim that the service cannot see who talks to whom, when, from where or how much; that
+messages are anonymous or metadata-free; that deleted messages are unrecoverable on every device;
+perfect forward secrecy for recoverable history; or NIST, FIPS or other certification. The algorithms
+are standardized; this implementation has not been certified or independently audited.
+
+## Host retention and correlation
+
+The service necessarily handles account and device identifiers, session identifiers, timing, sizes
+and network addresses. Minimize what it keeps:
+
+- Retain delivery metadata only as long as delivery and abuse handling require, then delete it, and
+  do not join it with analytics, advertising or contact data.
+- Keep identity-binding, transparency and delivery logs separately, with access limited and audited.
+- Use opaque, non-reused identifiers; never embed names, phone numbers or e-mail addresses in them.
+- Exclude message state from cloud backups unless the backup is end-to-end encrypted under a key
+  the service never receives.
+- Publish the retention periods you actually enforce, and update them when they change.
+
 ## What server-blind participation would require
 
 A separately designed and reviewed protocol needs private identity/contact discovery, credentials
