@@ -81,6 +81,7 @@
     "docs/PRIVACY.md",
     "docs/SECURITY-ASSESSMENT.md",
     "ios/EnigmCrypto.mm",
+    "ios/EnigmCryptoBounds.h",
     "ios/EnigmCryptoNative.xcframework",
     "native/include",
     "native/src",
@@ -100,7 +101,8 @@
     "test:package": "npm run build && node scripts/verify-package-consumers.mjs",
     "release:check": "node scripts/verify-release.mjs && npm run build && node scripts/verify-public-package.mjs",
     "build:ios-native": "bash scripts/build-ios-native.sh",
-    "test:native": "mkdir -p native/target && node --import tsx native/vectors/generate.ts > native/target/vectors.json && cargo +1.99.0 test --manifest-path native/Cargo.toml --release --locked"
+    "test:native": "mkdir -p native/target && node --import tsx native/vectors/generate.ts > native/target/vectors.json && cargo +1.99.0 test --manifest-path native/Cargo.toml --release --locked",
+    "test:bridge": "mkdir -p native/target && c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -o native/target/bridge-bounds-test test/native/bounds.test.cpp && native/target/bridge-bounds-test"
   },
   "engines": {
     "node": ">=20.19.0"

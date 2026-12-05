@@ -8,6 +8,17 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOOLCHAIN="${ENIGM_RUST_TOOLCHAIN:-1.99.0}"
 CARGO=(cargo "+${TOOLCHAIN}")
 export IPHONEOS_DEPLOYMENT_TARGET=15.1
+# Allowed compiler flags: none. The release binary uses only Cargo.toml's [profile.release];
+# ambient flags (for example `--cfg curve25519_dalek_backend=...` or target-cpu/target-feature
+# overrides) would change which cryptographic backend ships, so they are cleared, not inherited.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTDOCFLAGS
+for target_var in CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS; do
+  unset "${target_var}"
+done
+if [[ -e "${ROOT}/native/.cargo/config.toml" || -e "${ROOT}/native/.cargo/config" || -e "${ROOT}/.cargo/config.toml" || -e "${ROOT}/.cargo/config" ]]; then
+  echo "Refusing to build: a Cargo config file in the repository could inject compiler flags." >&2
+  exit 1
+fi
 TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
 NAME=EnigmCryptoNative
 VERSION="$(node -p "require('${ROOT}/package.json').version")"

@@ -11,11 +11,14 @@
 #import <ReactCommon/RCTTurboModuleWithJSIBindings.h>
 #include <jsi/jsi.h>
 
+#include <array>
 #include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "EnigmCryptoBounds.h"
 #include "enigm_crypto_native.h"
 
 using namespace facebook;
@@ -49,22 +52,47 @@ struct Bytes {
 
 constexpr size_t kMaxVariableOutput = 64 * 1024 * 1024;
 
-Bytes bytes(jsi::Runtime &rt, const jsi::Value &value) {
+// A view's properties as read from JavaScript, before they are trusted.
+struct View {
+  jsi::ArrayBuffer buffer;
+  double offset;
+  double length;
+};
+
+// Reads `buffer`, `byteOffset` and `byteLength`. These reads may run JavaScript (getters,
+// proxies), so nothing derived from them is used until every argument has been read.
+View readView(jsi::Runtime &rt, const jsi::Value &value) {
   if (!value.isObject()) fail(rt, -1);
   jsi::Object view = value.getObject(rt);
   jsi::Value bufferValue = view.getProperty(rt, "buffer");
   if (!bufferValue.isObject()) fail(rt, -1);
   jsi::Object bufferObject = bufferValue.getObject(rt);
   if (!bufferObject.isArrayBuffer(rt)) fail(rt, -1);
-  jsi::ArrayBuffer buffer = bufferObject.getArrayBuffer(rt);
   jsi::Value offsetValue = view.getProperty(rt, "byteOffset");
   jsi::Value lengthValue = view.getProperty(rt, "byteLength");
   if (!offsetValue.isNumber() || !lengthValue.isNumber()) fail(rt, -1);
-  const double offset = offsetValue.getNumber();
-  const double length = lengthValue.getNumber();
-  const size_t capacity = buffer.size(rt);
-  if (offset < 0 || length < 0 || offset + length > static_cast<double>(capacity)) fail(rt, -1);
-  return {buffer.data(rt) + static_cast<size_t>(offset), static_cast<size_t>(length)};
+  return {bufferObject.getArrayBuffer(rt), offsetValue.getNumber(), lengthValue.getNumber()};
+}
+
+// The memory guarantee does not rely on the object being a genuine Uint8Array: whatever it
+// claims, the range must be a valid index range inside a real ArrayBuffer's current size.
+Bytes resolve(jsi::Runtime &rt, View &view) {
+  size_t offset = 0, length = 0;
+  if (!enigm::checkedRange(view.offset, view.length, view.buffer.size(rt), offset, length)) fail(rt, -1);
+  if (length == 0) return {nullptr, 0};
+  return {view.buffer.data(rt) + offset, length};
+}
+
+// Reads every argument first and only then resolves pointers, so no JavaScript runs between
+// taking a pointer and the native call (a later getter cannot detach or shrink an earlier buffer).
+template <size_t N>
+std::array<Bytes, N> inputs(jsi::Runtime &rt, const jsi::Value *args) {
+  std::vector<View> views;
+  views.reserve(N);
+  for (size_t index = 0; index < N; index++) views.push_back(readView(rt, args[index]));
+  std::array<Bytes, N> result{};
+  for (size_t index = 0; index < N; index++) result[index] = resolve(rt, views[index]);
+  return result;
 }
 
 void expectArguments(jsi::Runtime &rt, size_t count, size_t expected) {
@@ -89,13 +117,12 @@ void install(jsi::Runtime &rt) {
 
   define(rt, binding, "mlDsa65PublicKey", 1, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 1);
-    Bytes seed = bytes(rt, args[0]);
+    auto [seed] = inputs<1>(rt, args);
     return output(rt, ENIGM_MLDSA65_PUBLIC_KEY, [&](uint8_t *out) { return enigm_mldsa65_public_key(seed.data, seed.size, out); });
   });
   define(rt, binding, "mlDsa65Sign", 5, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 5);
-    Bytes seed = bytes(rt, args[0]), publicKey = bytes(rt, args[1]), message = bytes(rt, args[2]),
-          context = bytes(rt, args[3]), entropy = bytes(rt, args[4]);
+    auto [seed, publicKey, message, context, entropy] = inputs<5>(rt, args);
     return output(rt, ENIGM_MLDSA65_SIGNATURE, [&](uint8_t *out) {
       return enigm_mldsa65_sign(seed.data, seed.size, publicKey.data, publicKey.size, message.data, message.size,
                                 context.data, context.size, entropy.data, entropy.size, out);
@@ -103,8 +130,7 @@ void install(jsi::Runtime &rt) {
   });
   define(rt, binding, "mlDsa65Verify", 4, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 4);
-    Bytes publicKey = bytes(rt, args[0]), message = bytes(rt, args[1]), context = bytes(rt, args[2]),
-          signature = bytes(rt, args[3]);
+    auto [publicKey, message, context, signature] = inputs<4>(rt, args);
     const int32_t code = enigm_mldsa65_verify(publicKey.data, publicKey.size, message.data, message.size, context.data,
                                               context.size, signature.data, signature.size);
     if (code < 0) fail(rt, code);
@@ -112,19 +138,19 @@ void install(jsi::Runtime &rt) {
   });
   define(rt, binding, "mlKem768PublicKey", 1, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 1);
-    Bytes seed = bytes(rt, args[0]);
+    auto [seed] = inputs<1>(rt, args);
     return output(rt, ENIGM_MLKEM768_PUBLIC_KEY, [&](uint8_t *out) { return enigm_mlkem768_public_key(seed.data, seed.size, out); });
   });
   define(rt, binding, "mlKem768Encapsulate", 2, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 2);
-    Bytes publicKey = bytes(rt, args[0]), entropy = bytes(rt, args[1]);
+    auto [publicKey, entropy] = inputs<2>(rt, args);
     return output(rt, ENIGM_MLKEM768_CIPHERTEXT + ENIGM_SHARED_SECRET, [&](uint8_t *out) {
       return enigm_mlkem768_encapsulate(publicKey.data, publicKey.size, entropy.data, entropy.size, out);
     });
   });
   define(rt, binding, "mlKem768Decapsulate", 3, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 3);
-    Bytes seed = bytes(rt, args[0]), publicKey = bytes(rt, args[1]), cipherText = bytes(rt, args[2]);
+    auto [seed, publicKey, cipherText] = inputs<3>(rt, args);
     return output(rt, ENIGM_SHARED_SECRET, [&](uint8_t *out) {
       return enigm_mlkem768_decapsulate(seed.data, seed.size, publicKey.data, publicKey.size, cipherText.data,
                                         cipherText.size, out);
@@ -132,7 +158,7 @@ void install(jsi::Runtime &rt) {
   });
   define(rt, binding, "ed25519Verify", 3, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 3);
-    Bytes publicKey = bytes(rt, args[0]), message = bytes(rt, args[1]), signature = bytes(rt, args[2]);
+    auto [publicKey, message, signature] = inputs<3>(rt, args);
     const int32_t code = enigm_ed25519_verify(publicKey.data, publicKey.size, message.data, message.size, signature.data,
                                               signature.size);
     if (code < 0) fail(rt, code);
@@ -141,44 +167,44 @@ void install(jsi::Runtime &rt) {
 
   define(rt, binding, "ed25519PublicKey", 1, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 1);
-    Bytes seed = bytes(rt, args[0]);
+    auto [seed] = inputs<1>(rt, args);
     return output(rt, 32, [&](uint8_t *out) { return enigm_ed25519_public_key(seed.data, seed.size, out); });
   });
   define(rt, binding, "ed25519Sign", 2, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 2);
-    Bytes seed = bytes(rt, args[0]), message = bytes(rt, args[1]);
+    auto [seed, message] = inputs<2>(rt, args);
     return output(rt, 64, [&](uint8_t *out) { return enigm_ed25519_sign(seed.data, seed.size, message.data, message.size, out); });
   });
   define(rt, binding, "x25519PublicKey", 1, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 1);
-    Bytes secret = bytes(rt, args[0]);
+    auto [secret] = inputs<1>(rt, args);
     return output(rt, 32, [&](uint8_t *out) { return enigm_x25519_public_key(secret.data, secret.size, out); });
   });
   define(rt, binding, "x25519SharedSecret", 2, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 2);
-    Bytes secret = bytes(rt, args[0]), publicKey = bytes(rt, args[1]);
+    auto [secret, publicKey] = inputs<2>(rt, args);
     return output(rt, 32, [&](uint8_t *out) {
       return enigm_x25519(secret.data, secret.size, publicKey.data, publicKey.size, out);
     });
   });
   define(rt, binding, "sha256", 1, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 1);
-    Bytes data = bytes(rt, args[0]);
+    auto [data] = inputs<1>(rt, args);
     return output(rt, 32, [&](uint8_t *out) { return enigm_sha256(data.data, data.size, out); });
   });
   define(rt, binding, "sha512", 1, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 1);
-    Bytes data = bytes(rt, args[0]);
+    auto [data] = inputs<1>(rt, args);
     return output(rt, 64, [&](uint8_t *out) { return enigm_sha512(data.data, data.size, out); });
   });
   define(rt, binding, "hmacSha512", 2, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 2);
-    Bytes key = bytes(rt, args[0]), message = bytes(rt, args[1]);
+    auto [key, message] = inputs<2>(rt, args);
     return output(rt, 64, [&](uint8_t *out) { return enigm_hmac_sha512(key.data, key.size, message.data, message.size, out); });
   });
   define(rt, binding, "hkdfSha512", 4, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 4);
-    Bytes ikm = bytes(rt, args[0]), salt = bytes(rt, args[1]), info = bytes(rt, args[2]);
+    auto [ikm, salt, info] = inputs<3>(rt, args);
     if (!args[3].isNumber()) fail(rt, -1);
     const double length = args[3].getNumber();
     if (!(length >= 1 && length <= 255 * 64) || length != static_cast<double>(static_cast<size_t>(length))) fail(rt, -1);
@@ -189,7 +215,7 @@ void install(jsi::Runtime &rt) {
   });
   define(rt, binding, "aes256GcmEncrypt", 4, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 4);
-    Bytes key = bytes(rt, args[0]), nonce = bytes(rt, args[1]), aad = bytes(rt, args[2]), plaintext = bytes(rt, args[3]);
+    auto [key, nonce, aad, plaintext] = inputs<4>(rt, args);
     if (plaintext.size > kMaxVariableOutput) fail(rt, -1);
     return output(rt, plaintext.size + 16, [&](uint8_t *out) {
       return enigm_aes256gcm_encrypt(key.data, key.size, nonce.data, nonce.size, aad.data, aad.size, plaintext.data,
@@ -198,7 +224,7 @@ void install(jsi::Runtime &rt) {
   });
   define(rt, binding, "aes256GcmDecrypt", 4, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 4);
-    Bytes key = bytes(rt, args[0]), nonce = bytes(rt, args[1]), aad = bytes(rt, args[2]), ciphertext = bytes(rt, args[3]);
+    auto [key, nonce, aad, ciphertext] = inputs<4>(rt, args);
     if (ciphertext.size < 16) fail(rt, -4);
     if (ciphertext.size > kMaxVariableOutput + 16) fail(rt, -1);
     return output(rt, ciphertext.size - 16, [&](uint8_t *out) {

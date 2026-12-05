@@ -2,6 +2,14 @@
 
 ## 1.0.0 — Unreleased
 
+- Harden the iOS JSI bridge: reject non-finite, fractional, negative and out-of-range
+  `byteOffset`/`byteLength` values (NaN previously bypassed the bounds check) and read every
+  argument before taking any native pointer, so JavaScript getters cannot detach or shrink a
+  buffer already handed to native code. The bounds check is unit-tested under sanitizers in CI.
+- Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620, AVX-512 backend on x86_64; the shipped
+  iOS aarch64 framework did not use that backend). `cargo audit` now gates CI and releases, and the
+  iOS build clears ambient Rust compiler flags.
+
 - Normalize generated bundles to remove the no-op HMAC clone self-assignment and the
   unreachable engine override left after test-hook tree shaking. Cryptographic source,
   dependency bytes, native binaries and test hooks remain unchanged.

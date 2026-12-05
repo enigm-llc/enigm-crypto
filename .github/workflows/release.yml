@@ -25,6 +25,12 @@ jobs:
       - run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
       - run: mkdir -p native/target && node --import tsx native/vectors/generate.ts > native/target/vectors.json
       - run: cargo +1.99.0 test --manifest-path native/Cargo.toml --release --locked
+      - name: Bridge bounds checks (sanitized)
+        run: npm run test:bridge
+      - name: Release gate - no known Rust advisories
+        run: |
+          cargo +1.99.0 install cargo-audit --version 0.23.0 --locked
+          cargo +1.99.0 audit --file native/Cargo.lock
       - run: bash scripts/build-ios-native.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
