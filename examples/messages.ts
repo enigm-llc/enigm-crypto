@@ -1,13 +1,14 @@
 import { randomFillSync } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519.js';
 import {
   encodeBase64, encodePublicKemBundle, equal, generateIdentity, generateKemBundle,
   publicKemBundle, utf8, wipe,
 } from '@enigm/crypto';
 import {
   createEnigmDeviceClient, createEnigmMessageClient, createEnigmSessionClient,
+  createEnigmTransparencyVerifier,
 } from '@enigm/crypto/sdk';
 import { createDemoStore } from './demo-storage.js';
+import { createDemoTransparencyAuthority } from './demo-transparency.js';
 
 const randomSource = (length: number): Uint8Array => randomFillSync(new Uint8Array(length));
 const expiry = Date.now() + 60_000;
@@ -56,28 +57,25 @@ const device = createEnigmDeviceClient({
 });
 const sessions = createEnigmSessionClient({ store: createDemoStore(), randomSource });
 
-// Simulated log authority, not a production trust bootstrap. Obtain signed bindings
-// and full witnessed transparency proofs through authenticated host adapters instead.
-// This demo trusts the generated recipient keys out of band; it does not demonstrate
-// private discovery, revocation freshness or server-blind participant routing.
-const logSecret = randomSource(32);
-const logPublicKey = encodeBase64(ed25519.getPublicKey(logSecret));
-const senderBinding = {
-  identityKeyId: encodeBase64(alice.keyId),
-  accountCommitment: encodeBase64(randomSource(32)),
-  deviceCommitment: encodeBase64(randomSource(32)),
-  bindingSignature: '',
-};
-senderBinding.bindingSignature = encodeBase64(ed25519.sign(utf8(JSON.stringify([
-  'enigm-key-transparency-binding-v2', 'alice', 'alice-device',
-  senderBinding.identityKeyId, senderBinding.accountCommitment, senderBinding.deviceCommitment,
-])), logSecret));
-const messages = createEnigmMessageClient({ device, sessions, randomSource, logPublicKey });
+// Simulated log authority and witness (examples/demo-transparency.ts), not a production trust
+// bootstrap: real proofs come from the transparency service over authenticated host adapters.
+// The message client refuses to start a session with Bob until his proof verifies with fresh
+// witness quorum, so a directory cannot substitute Bob's identity or prekey bundle.
+const authority = createDemoTransparencyAuthority(randomSource);
+const logPublicKey = authority.logPublicKey;
+const senderBinding = authority.bind('alice', 'alice-device', alice.keyId);
+const transparency = createEnigmTransparencyVerifier({
+  store: createDemoStore(), logPublicKey, origin: authority.origin,
+  witnesses: authority.witnesses, quorum: 1,
+  fetchConsistencyProof: () => Promise.reject(new Error('This demo log never grows.')),
+});
+const messages = createEnigmMessageClient({ device, sessions, randomSource, logPublicKey, transparency });
 const target = {
   userId: 'bob', deviceId: 'bob-device',
   encodedIdentity: await device.publicIdentityEncoded('bob'),
   encodedBundle: encodeBase64(encodePublicKemBundle(publicKemBundle(material.bob.bundles[0]!.bundle))),
   identityKeyId: encodeBase64(bob.keyId),
+  transparencyProof: authority.prove('bob', 'bob-device', bob.keyId),
 };
 const roundTrip = async (messageId: string): Promise<void> => {
   const plaintext = utf8('Authenticated SDK message 😀');
@@ -103,7 +101,7 @@ try {
   if (consumed.size !== 1) throw new Error('Unexpected prekey lifecycle');
   console.log('Message SDK bootstrap and established-session round trips verified.');
 } finally {
-  wipe(logSecret);
+  authority.wipe();
   for (const state of Object.values(material)) {
     wipe(state.identity.ed25519SecretKey, state.identity.mlDsaSeed);
     for (const item of state.bundles) wipe(item.bundle.x25519SecretKey, item.bundle.mlKemSeed);

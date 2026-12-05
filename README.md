@@ -96,9 +96,10 @@ formats. The host supplies secure storage, device-key lifecycle, native entropy,
 transport and trusted transparency configuration through [explicit adapters](docs/ADAPTERS.md).
 
 See [SDK integration](docs/SDK.md) for factory inputs, message flow, limits, recovery and
-migration. The executable [message example](examples/messages.ts) demonstrates a new and
-an established session with simulated, out-of-band trust. It does not replace complete
-recipient transparency verification.
+migration. The message client requires a key-transparency verifier and refuses to start a session
+with a recipient whose identity proof does not verify with fresh witness quorum. The executable
+[message example](examples/messages.ts) demonstrates a new and an established session against a
+simulated in-process log and witness; production proofs come from an authenticated transparency service.
 
 For files, send the returned file key inside an authenticated encrypted message:
 

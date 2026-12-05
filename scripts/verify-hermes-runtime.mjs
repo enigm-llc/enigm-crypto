@@ -30,7 +30,7 @@ try {
   await writeFile(transformed, 'delete globalThis.TextEncoder;\ndelete globalThis.TextDecoder;\n' + result.code);
   const execution = spawnSync(hermes, [transformed], { encoding: 'utf8' });
   assert.equal(execution.status, 0, execution.stderr);
-  assert.match(execution.stdout, /Hermes SDK: authenticated text bootstrap and established sessions passed\./, execution.stderr);
+  assert.match(execution.stdout, /Hermes SDK: transparency-verified bootstrap and established sessions passed\./, execution.stderr);
   console.log(execution.stdout.trim());
 } finally {
   await rm(temporary, { recursive: true, force: true });

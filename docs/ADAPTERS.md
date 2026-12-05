@@ -53,7 +53,7 @@ validates sizes, hashes, canonical encodings and the proof before accepting adva
 The host network adapter must bound response size before parsing, enforce a timeout,
 authenticate transport and honor cancellation. The library accepts an already-parsed value
 and cannot impose network response limits. No URL, authorization token or backend client is
-embedded in the SDK. Applications must verify the full identity proof before establishing trust.
+embedded in the SDK. The message SDK verifies the full identity proof before establishing a session.
 
 ## Input limits and identifiers
 
@@ -97,10 +97,20 @@ between supplied checkpoints, not that a checkpoint is globally latest.
 
 ### Required current witness evidence
 
-Pass `requireFreshWitnesses: true` to `verifyIdentity` before authorizing a new send or membership
-change. This requires a positive witness quorum and rejects stale prior-trust continuity before
+`createEnigmMessageClient` requires a `transparency` verifier whose `logPublicKey` equals the
+client's. Before sealing any new device session, `encryptMessage` calls `verifyIdentity` with
+`requireFreshWitnesses: true` on the target's `transparencyProof`, binding `identityKeyId` to the
+target's `userId` and `deviceId`; the sealed identity must then carry exactly that key id and sign
+the prekey bundle. A target without a proof, a stale or quorumless proof, or a proof for another
+account, device or key is rejected before any session state is written. Established sessions keep
+the identity verified at bootstrap and need no new proof.
+
+Call `verifyIdentity` with `requireFreshWitnesses: true` yourself before other membership changes.
+This requires a positive witness quorum and rejects stale prior-trust continuity before
 persisting a checkpoint. Configure at most 15 witnesses. A zero quorum is only a development policy
-and cannot satisfy this stricter operation. Fresh evidence still does not prove a globally latest head.
+and cannot satisfy this stricter operation. Fresh evidence still does not prove a globally latest head:
+obtain proofs from an authenticated transparency service and treat witness freshness as the bound on
+how stale an accepted head can be.
 
 ### Buffered attachment bounds
 

@@ -15,7 +15,9 @@ import {
   createEnigmSessionClient,
   createEnigmDeviceClient,
   createEnigmMessageClient,
+  createEnigmTransparencyVerifier,
 } from "../src/sdk/index.ts";
+import { buildProof, witnessed, WITNESS_NOW_MS } from "./fixtures/transparency.ts";
 const random = (length: number) => new Uint8Array(length).fill(7);
 const alterBase64Byte = (value: string): string => {
   const decoded = decodeBase64(value);
@@ -100,11 +102,28 @@ const setup = (settings: { failSessionConsumeOnce?: boolean } = {}) => {
   const sessions = createEnigmSessionClient({ store, randomSource: random });
   const logSecret = new Uint8Array(32).fill(11);
   const logPublicKey = encodeBase64(ed25519.getPublicKey(logSecret));
+  const bobProofFixture = buildProof(1, 7, {
+    accountId: "bob",
+    deviceId: "bob-device",
+    identityKey: bob.keyId,
+  });
+  const transparency = createEnigmTransparencyVerifier({
+    store: memory(),
+    logPublicKey,
+    origin: "keys.localhost/v1",
+    witnesses: [witnessed(bobProofFixture)],
+    quorum: 1,
+    now: () => WITNESS_NOW_MS,
+    fetchConsistencyProof: async () => {
+      throw new Error("unexpected consistency fetch");
+    },
+  });
   const client = createEnigmMessageClient({
     device,
     sessions,
     randomSource: random,
     logPublicKey,
+    transparency,
   });
   const senderBinding = {
     identityKeyId: encodeBase64(alice.keyId),
@@ -129,6 +148,8 @@ const setup = (settings: { failSessionConsumeOnce?: boolean } = {}) => {
   );
   return {
     client,
+    transparency,
+    bobProof: bobProofFixture.proof,
     device,
     sessions,
     store,
@@ -157,6 +178,7 @@ const bootstrapMessageInput = async (f: ReturnType<typeof setup>, plaintext: str
       deviceId: "bob-device",
       encodedIdentity: await f.device.publicIdentityEncoded("bob"),
       encodedBundle: f.bobBundle,
+      transparencyProof: f.bobProof,
       identityKeyId: encodeBase64(f.bob.keyId),
     }],
   });
@@ -174,6 +196,7 @@ const recreateMessageClient = (f: ReturnType<typeof setup>) => createEnigmMessag
   sessions: createEnigmSessionClient({ store: f.store, randomSource: random }),
   randomSource: random,
   logPublicKey: encodeBase64(ed25519.getPublicKey(new Uint8Array(32).fill(11))),
+  transparency: f.transparency,
 });
 test("message SDK round-trips sender-local, bootstrap and established-session packets", async () => {
   const f = setup();
@@ -184,6 +207,7 @@ test("message SDK round-trips sender-local, bootstrap and established-session pa
       deviceId: "bob-device",
       encodedIdentity: await f.device.publicIdentityEncoded("bob"),
       encodedBundle: f.bobBundle,
+      transparencyProof: f.bobProof,
       identityKeyId: encodeBase64(f.bob.keyId),
     },
   ];
@@ -231,6 +255,7 @@ test("tampered bootstrap cannot commit state or consume its one-time key", async
           encodePublicIdentity(publicIdentity(f.bob))
         ),
         encodedBundle: f.bobBundle,
+      transparencyProof: f.bobProof,
         identityKeyId: encodeBase64(f.bob.keyId),
       },
     ],
@@ -264,6 +289,7 @@ test("bootstrap resumes an idempotent one-time key claim before using the commit
       deviceId: "bob-device",
       encodedIdentity: encodeBase64(encodePublicIdentity(publicIdentity(f.bob))),
       encodedBundle: f.bobBundle,
+      transparencyProof: f.bobProof,
       identityKeyId: encodeBase64(f.bob.keyId),
     }],
   });
@@ -299,6 +325,7 @@ test("message recovery envelopes authenticate before bootstrap and ratchet commi
       deviceId: "bob-device",
       encodedIdentity: await f.device.publicIdentityEncoded("bob"),
       encodedBundle: f.bobBundle,
+      transparencyProof: f.bobProof,
       identityKeyId: encodeBase64(f.bob.keyId),
     }],
   };
@@ -387,6 +414,7 @@ test("completed one-time key claims reject reuse before writing another session"
     deviceId: "bob-device",
     encodedIdentity: await f.device.publicIdentityEncoded("bob"),
     encodedBundle: f.bobBundle,
+      transparencyProof: f.bobProof,
     identityKeyId: encodeBase64(f.bob.keyId),
   };
   const encrypt = (conversationId: string) => f.client.encryptMessage({
@@ -446,6 +474,7 @@ test("authoritative reservations protect legacy state without local claim tombst
       deviceId: "bob-device",
       encodedIdentity: await f.device.publicIdentityEncoded("bob"),
       encodedBundle: f.bobBundle,
+      transparencyProof: f.bobProof,
       identityKeyId: encodeBase64(f.bob.keyId),
     }],
   });
@@ -512,7 +541,7 @@ test("message SDK rejects altered sender attribution and duplicate targets", asy
 });
 test('established sessions reject substituted sender accounts before advancement', async () => {
  const f=setup();
- const base={accountId:'alice',conversationId:'c',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:utf8('authenticated'),targets:[{userId:'bob',deviceId:'bob-device',encodedIdentity:await f.device.publicIdentityEncoded('bob'),encodedBundle:f.bobBundle,identityKeyId:encodeBase64(f.bob.keyId)}]};
+ const base={accountId:'alice',conversationId:'c',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:utf8('authenticated'),targets:[{userId:'bob',deviceId:'bob-device',encodedIdentity:await f.device.publicIdentityEncoded('bob'),encodedBundle:f.bobBundle,transparencyProof:f.bobProof,identityKeyId:encodeBase64(f.bob.keyId)}]};
  const receive={accountId:'bob',conversationId:'c',currentDeviceId:'bob-device',expectedSenderUserId:'alice'};
  const first=await f.client.encryptMessage({...base,messageId:'one'});
  await f.client.decryptMessage({...receive,messageId:'one',encrypted:first});
@@ -525,7 +554,7 @@ test('established sessions reject substituted sender accounts before advancement
 });
 test('legacy stored sessions gain attribution only from an authenticated matching bootstrap', async () => {
  const f=setup();
- const base={accountId:'alice',conversationId:'c',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:utf8('legacy'),targets:[{userId:'bob',deviceId:'bob-device',encodedIdentity:await f.device.publicIdentityEncoded('bob'),encodedBundle:f.bobBundle,identityKeyId:encodeBase64(f.bob.keyId)}]};
+ const base={accountId:'alice',conversationId:'c',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:utf8('legacy'),targets:[{userId:'bob',deviceId:'bob-device',encodedIdentity:await f.device.publicIdentityEncoded('bob'),encodedBundle:f.bobBundle,transparencyProof:f.bobProof,identityKeyId:encodeBase64(f.bob.keyId)}]};
  const receive={accountId:'bob',conversationId:'c',currentDeviceId:'bob-device',expectedSenderUserId:'alice'};
  const first=await f.client.encryptMessage({...base,messageId:'one'});
  await f.client.decryptMessage({...receive,messageId:'one',encrypted:first});
@@ -543,7 +572,7 @@ test('legacy stored sessions gain attribution only from an authenticated matchin
 });
 test('receive transaction rechecks attribution after concurrent state replacement', async () => {
  const f=setup();
- const base={accountId:'alice',conversationId:'c',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:utf8('race'),targets:[{userId:'bob',deviceId:'bob-device',encodedIdentity:await f.device.publicIdentityEncoded('bob'),encodedBundle:f.bobBundle,identityKeyId:encodeBase64(f.bob.keyId)}]};
+ const base={accountId:'alice',conversationId:'c',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:utf8('race'),targets:[{userId:'bob',deviceId:'bob-device',encodedIdentity:await f.device.publicIdentityEncoded('bob'),encodedBundle:f.bobBundle,transparencyProof:f.bobProof,identityKeyId:encodeBase64(f.bob.keyId)}]};
  const receive={accountId:'bob',conversationId:'c',currentDeviceId:'bob-device',expectedSenderUserId:'alice'};
  await f.client.decryptMessage({...receive,messageId:'one',encrypted:await f.client.encryptMessage({...base,messageId:'one'})});
  const encrypted=await f.client.encryptMessage({...base,messageId:'two'});
@@ -575,17 +604,17 @@ test('delimiter-bearing SDK identifiers cannot alias the deployed session locato
 
 test('selected content-key fields are bounded and message limits accept the exact configured boundary', async () => {
  const f=setup();
- const valid=await f.client.encryptMessage({accountId:'alice',conversationId:'c',messageId:'one',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:Uint8Array.of(1),targets:[{userId:'bob',deviceId:'bob-device',encodedIdentity:await f.device.publicIdentityEncoded('bob'),encodedBundle:f.bobBundle,identityKeyId:encodeBase64(f.bob.keyId)}]});
+ const valid=await f.client.encryptMessage({accountId:'alice',conversationId:'c',messageId:'one',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:Uint8Array.of(1),targets:[{userId:'bob',deviceId:'bob-device',encodedIdentity:await f.device.publicIdentityEncoded('bob'),encodedBundle:f.bobBundle,transparencyProof:f.bobProof,identityKeyId:encodeBase64(f.bob.keyId)}]});
  const before=JSON.stringify([...f.store.rows]);
  for (const target of ['recoveryContentKey','wrappedContentKey'] as const) {
   const encrypted=structuredClone(valid); encrypted.keyPackets[0]![target]!.ciphertext=encodeBase64(new Uint8Array(49));
   await assert.rejects(f.client.decryptMessage({accountId:'bob',conversationId:'c',messageId:'one',currentDeviceId:'bob-device',expectedSenderUserId:'alice',encrypted}),/too large/);
   assert.equal(JSON.stringify([...f.store.rows]),before);
  }
- const client=createEnigmMessageClient({device:f.device,sessions:f.sessions,randomSource:random,logPublicKey:encodeBase64(ed25519.getPublicKey(new Uint8Array(32).fill(11))),maximumMessageBytes:1});
+ const client=createEnigmMessageClient({device:f.device,sessions:f.sessions,randomSource:random,logPublicKey:encodeBase64(ed25519.getPublicKey(new Uint8Array(32).fill(11))),transparency:f.transparency,maximumMessageBytes:1});
  assert.deepEqual(await client.decryptMessage({accountId:'bob',conversationId:'c',messageId:'one',currentDeviceId:'bob-device',expectedSenderUserId:'alice',encrypted:valid}),Uint8Array.of(1));
  await assert.rejects(client.encryptMessage({accountId:'alice',conversationId:'c',messageId:'two',senderDeviceId:'alice-device',senderBinding:f.senderBinding,plaintext:Uint8Array.of(1,2),targets:[]}),/too large/);
- for(const maximumMessageBytes of [0,-1,Infinity,1.5,32*1024*1024+1]) assert.throws(()=>createEnigmMessageClient({device:f.device,sessions:f.sessions,randomSource:random,logPublicKey:'',maximumMessageBytes}),/size limit/);
+ for(const maximumMessageBytes of [0,-1,Infinity,1.5,32*1024*1024+1]) assert.throws(()=>createEnigmMessageClient({device:f.device,sessions:f.sessions,randomSource:random,logPublicKey:'',transparency:f.transparency,maximumMessageBytes}),/size limit/);
 });
 
 for (const mode of ['after-consume','before-marker-clear','after-marker-clear']) {
@@ -660,4 +689,120 @@ test("legacy pending bootstrap reserves its claim before retrying with a strict 
   assert.deepEqual(await restarted.decryptMessage(input), utf8("legacy pending"));
   assert.equal(f.consumed.length, 1);
   assert.equal(JSON.parse(f.store.rows.get("bob")!).pendingPrekeyUses, undefined);
+});
+
+const newSessionTarget = async (f: ReturnType<typeof setup>) => ({
+  userId: "bob",
+  deviceId: "bob-device",
+  encodedIdentity: await f.device.publicIdentityEncoded("bob"),
+  encodedBundle: f.bobBundle,
+  identityKeyId: encodeBase64(f.bob.keyId),
+  transparencyProof: f.bobProof,
+});
+const encryptTo = (f: ReturnType<typeof setup>, target: Record<string, unknown>, client = f.client) =>
+  client.encryptMessage({
+    accountId: "alice",
+    conversationId: "c",
+    messageId: "kt",
+    senderDeviceId: "alice-device",
+    senderBinding: f.senderBinding,
+    plaintext: utf8("transparency gate"),
+    targets: [target as never],
+  });
+
+test("message client cannot be created without a transparency verifier for its log key", () => {
+  const f = setup();
+  const base = { device: f.device, sessions: f.sessions, randomSource: random, logPublicKey: f.transparency.logPublicKey };
+  assert.throws(() => createEnigmMessageClient({ ...base } as never), /transparency verifier/);
+  assert.throws(() => createEnigmMessageClient({ ...base, transparency: {} } as never), /transparency verifier/);
+  const otherLog = encodeBase64(ed25519.getPublicKey(new Uint8Array(32).fill(21)));
+  assert.throws(
+    () => createEnigmMessageClient({ ...base, logPublicKey: otherLog, transparency: f.transparency }),
+    /transparency verifier/
+  );
+});
+
+test("new sessions require a transparency proof and write no state without one", async () => {
+  const f = setup();
+  const target = await newSessionTarget(f);
+  const before = JSON.stringify([...f.store.rows]);
+  for (const missing of ["transparencyProof", "identityKeyId"] as const) {
+    const { [missing]: _omitted, ...incomplete } = target;
+    await assert.rejects(encryptTo(f, incomplete), /transparency proof is required/);
+  }
+  assert.equal(JSON.stringify([...f.store.rows]), before);
+  await encryptTo(f, target);
+});
+
+test("a directory cannot substitute the recipient identity, device or account", async () => {
+  const f = setup();
+  const target = await newSessionTarget(f);
+  const attacker = generateIdentity((length) => new Uint8Array(length).fill(5));
+  const attackerBundle = encodeBase64(
+    encodePublicKemBundle(publicKemBundle(generateKemBundle(attacker, Date.now() + 600000, random)))
+  );
+  const attackerIdentity = encodeBase64(encodePublicIdentity(publicIdentity(attacker)));
+  const before = JSON.stringify([...f.store.rows]);
+  // Attacker identity under the attacker's own key id: the proof commits to Bob's key.
+  await assert.rejects(
+    encryptTo(f, { ...target, encodedIdentity: attackerIdentity, encodedBundle: attackerBundle, identityKeyId: encodeBase64(attacker.keyId) }),
+    /IDENTITY_BINDING_MISMATCH|IDENTITY_COMMITMENT_MISMATCH/
+  );
+  // Attacker identity presented under Bob's verified key id: the sealed identity must match it.
+  await assert.rejects(
+    encryptTo(f, { ...target, encodedIdentity: attackerIdentity, encodedBundle: attackerBundle }),
+    /identity key identifier mismatch/
+  );
+  // Bob's valid proof replayed for another account or device.
+  await assert.rejects(encryptTo(f, { ...target, userId: "mallory" }), /IDENTITY_BINDING_MISMATCH/);
+  const otherDevice = { ...target, deviceId: "bob-device-2" };
+  await assert.rejects(encryptTo(f, otherDevice), /IDENTITY_BINDING_MISMATCH/);
+  assert.equal(JSON.stringify([...f.store.rows]), before);
+});
+
+test("new sessions require fresh witness quorum even for previously trusted identities", async () => {
+  const f = setup();
+  const target = await newSessionTarget(f);
+  const unwitnessed = buildProof(1, 7, { accountId: "bob", deviceId: "bob-device", identityKey: f.bob.keyId }).proof;
+  await assert.rejects(encryptTo(f, { ...target, transparencyProof: unwitnessed }), /WITNESS_QUORUM_UNAVAILABLE/);
+  // Trust the identity once with fresh witnesses, then let the cosignature age past the window.
+  await f.transparency.verifyIdentity({
+    accountId: "alice", expectedAccountId: "bob", expectedDeviceId: "bob-device",
+    identityKeyId: target.identityKeyId, proof: f.bobProof,
+  });
+  const later = createEnigmTransparencyVerifier({
+    store: { read: async () => null, write: async () => {}, delete: async () => {}, exclusive: async (_id, action) => action() },
+    logPublicKey: f.transparency.logPublicKey,
+    origin: "keys.localhost/v1",
+    witnesses: [witnessed(buildProof(1, 7, { accountId: "bob", deviceId: "bob-device", identityKey: f.bob.keyId }))],
+    quorum: 1,
+    now: () => WITNESS_NOW_MS + 86_401_000,
+    fetchConsistencyProof: async () => { throw new Error("unexpected consistency fetch"); },
+  });
+  const client = createEnigmMessageClient({
+    device: f.device, sessions: f.sessions, randomSource: random,
+    logPublicKey: f.transparency.logPublicKey, transparency: later,
+  });
+  await assert.rejects(encryptTo(f, target, client), /WITNESS_QUORUM_UNAVAILABLE/);
+  // A verifier configured without witnesses can never satisfy fresh quorum.
+  const noWitnesses = createEnigmTransparencyVerifier({
+    store: { read: async () => null, write: async () => {}, delete: async () => {}, exclusive: async (_id, action) => action() },
+    logPublicKey: f.transparency.logPublicKey,
+    origin: "keys.localhost/v1",
+    witnesses: [],
+    quorum: 0,
+    fetchConsistencyProof: async () => { throw new Error("unexpected consistency fetch"); },
+  });
+  const quorumless = createEnigmMessageClient({
+    device: f.device, sessions: f.sessions, randomSource: random,
+    logPublicKey: f.transparency.logPublicKey, transparency: noWitnesses,
+  });
+  await assert.rejects(encryptTo(f, target, quorumless), /WITNESS_QUORUM_UNAVAILABLE/);
+});
+
+test("established sessions do not need a new proof and the local device must belong to the sender", async () => {
+  const f = setup();
+  await encryptTo(f, await newSessionTarget(f));
+  await encryptTo(f, { userId: "bob", deviceId: "bob-device" });
+  await assert.rejects(encryptTo(f, { userId: "mallory", deviceId: "alice-device" }), /must belong to the sending account/);
 });
