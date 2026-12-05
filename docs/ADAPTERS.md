@@ -105,7 +105,8 @@ and cannot satisfy this stricter operation. Fresh evidence still does not prove 
 ### Buffered attachment bounds
 
 Attachment functions accept `EnigmAttachmentLimits` as the third encryption argument and fourth
-decryption argument. `maximumPlaintextBytes` defaults to 50 MiB, with an explicit maximum of 128 MiB.
-Keys and nonces have fixed decoding bounds; ciphertext expansion and recovered base64 are bounded
-before allocating decoded buffers. Hosts must bound downloaded files before reading or parsing them.
-Larger historical files require a separately reviewed policy; wire bytes for supported files are unchanged.
+decryption argument. `maximumPlaintextBytes` defaults to 8 MiB, with an explicit maximum of 128 MiB.
+Keys and nonces have fixed decoding bounds; ciphertext expansion is bounded, and recovered legacy
+base64 is decoded directly from UTF-8 bytes without whole-string replacement or canonical re-encoding.
+Hosts must bound downloaded files before reading or parsing them. Larger historical files require an
+explicit, separately reviewed limit; wire bytes for supported files are unchanged.
