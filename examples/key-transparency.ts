@@ -45,6 +45,7 @@ const logPublicKey = ed25519.getPublicKey(logSecretKey);
 const emptyState = emptyKeyTransparencyStateHash();
 const stateRoot = keyTransparencyStateNodeHash(
   event.identityKeyId,
+  keyTransparencyEventHash(event),
   event.action,
   emptyState,
   emptyState,

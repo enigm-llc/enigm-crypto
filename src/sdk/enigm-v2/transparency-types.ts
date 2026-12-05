@@ -28,12 +28,14 @@ export type EnigmTransparencyProof = EnigmLogProof & {
   };
   stateMembership: {
     identityKeyCommitment: string;
+    eventPayloadCommitment: string;
     action: string;
     leftHash: string;
     rightHash: string;
     path: readonly {
       side: string;
       parentIdentityKeyCommitment: string;
+      parentEventPayloadCommitment: string;
       parentAction: string;
       siblingHash: string;
     }[];

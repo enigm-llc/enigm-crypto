@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { createEnigmTransparencyVerifier } from "../src/sdk/index.ts";
-import { encodeBase64, utf8 } from "../src/core/index.ts";
+import { decodeBase64, encodeBase64, utf8 } from "../src/core/index.ts";
+import { keyTransparencyEventHash } from "../src/index.ts";
 test("identity binding remains bound to the exact account and device JSON transcript", () => {
   const secret = new Uint8Array(32).fill(11);
   const logPublicKey = encodeBase64(ed25519.getPublicKey(secret));
@@ -147,6 +148,28 @@ test("transparency rejects altered identity state, anchor and signed fields with
     );
     assert.equal(rows.size, 0);
   }
+});
+
+test("current state cannot reactivate a different historical binding for the same key", async () => {
+  const { verifier, rows } = verifierFixture();
+  const initial = buildProof();
+  const laterActivationPayload = keyTransparencyEventHash({
+    version: 1,
+    sequence: 2,
+    previousHash: decodeBase64(initial.proof.eventPayloadCommitment),
+    accountCommitment: new Uint8Array(32).fill(3),
+    deviceCommitment: new Uint8Array(32).fill(4),
+    identityKeyId: decodeBase64(initial.proof.event.identityKeyCommitment),
+    action: "ACTIVATE",
+    occurredAt: 1_200,
+  });
+  const fixture = buildProof(2, 7, laterActivationPayload);
+
+  await assert.rejects(
+    verifier.verifyIdentity({ accountId: "local", ...fixture }),
+    /IDENTITY_NOT_ACTIVE/
+  );
+  assert.equal(rows.size, 0);
 });
 
 test('identity binding rejects even signed noncanonical fixed-size commitment fields', () => {
