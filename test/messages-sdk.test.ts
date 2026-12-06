@@ -46,6 +46,7 @@ const memory = () => {
 const setup = (settings: { failSessionConsumeOnce?: boolean } = {}) => {
   const alice = generateIdentity((length) => new Uint8Array(length).fill(1));
   const bob = generateIdentity((length) => new Uint8Array(length).fill(2));
+  const carol = generateIdentity((length) => new Uint8Array(length).fill(3));
   const expiry = Date.now() + 600000;
   const material = {
     alice: {
@@ -60,6 +61,12 @@ const setup = (settings: { failSessionConsumeOnce?: boolean } = {}) => {
         { bundle: generateKemBundle(bob, expiry, random), lastResort: false },
       ],
     },
+    carol: {
+      identity: carol,
+      bundles: [
+        { bundle: generateKemBundle(carol, expiry, random), lastResort: false },
+      ],
+    },
   };
   const consumed: string[] = [];
   const sessionClaims = new Map<string, string>();
@@ -68,7 +75,8 @@ const setup = (settings: { failSessionConsumeOnce?: boolean } = {}) => {
   const device = createEnigmDeviceClient({
     randomSource: random,
     store: {
-      load: async (id) => structuredClone(material[id as "alice" | "bob"]),
+      load: async (id) =>
+        structuredClone(material[id as "alice" | "bob" | "carol"]),
       consume: async (_account, id) => {
         consumed.push(id);
       },
@@ -142,6 +150,10 @@ const setup = (settings: { failSessionConsumeOnce?: boolean } = {}) => {
     bobBundle: encodeBase64(
       encodePublicKemBundle(publicKemBundle(material.bob.bundles[0]!.bundle))
     ),
+    carol,
+    carolBundle: encodeBase64(
+      encodePublicKemBundle(publicKemBundle(material.carol.bundles[0]!.bundle))
+    ),
   };
 };
 const bootstrapMessageInput = async (f: ReturnType<typeof setup>, plaintext: string) => {
@@ -214,6 +226,139 @@ test("message SDK round-trips sender-local, bootstrap and established-session pa
   }
   assert.equal(f.consumed.length, 1);
 });
+
+test("message sessions bind recipient accounts when device identifiers collide", async () => {
+  const f = setup();
+  const bobTarget = {
+    userId: "bob",
+    deviceId: "shared-device",
+    encodedIdentity: await f.device.publicIdentityEncoded("bob"),
+    encodedBundle: f.bobBundle,
+    identityKeyId: encodeBase64(f.bob.keyId),
+  };
+  const carolTarget = {
+    userId: "carol",
+    deviceId: "shared-device",
+    encodedIdentity: await f.device.publicIdentityEncoded("carol"),
+    encodedBundle: f.carolBundle,
+    identityKeyId: encodeBase64(f.carol.keyId),
+  };
+  const encrypt = (
+    messageId: string,
+    targets: Parameters<typeof f.client.encryptMessage>[0]["targets"],
+    plaintext = messageId
+  ) =>
+    f.client.encryptMessage({
+      accountId: "alice",
+      conversationId: "collision",
+      messageId,
+      senderDeviceId: "alice-device",
+      senderBinding: f.senderBinding,
+      plaintext: utf8(plaintext),
+      targets,
+    });
+  const receive = (accountId: string, messageId: string) => ({
+    accountId,
+    conversationId: "collision",
+    messageId,
+    currentDeviceId: "shared-device",
+    expectedSenderUserId: "alice",
+  });
+
+  const forBob = await encrypt("bob-one", [bobTarget]);
+  assert.deepEqual(
+    await f.client.decryptMessage({
+      ...receive("bob", "bob-one"),
+      encrypted: forBob,
+    }),
+    utf8("bob-one")
+  );
+
+  const forCarol = await encrypt("carol-one", [carolTarget]);
+  assert.notEqual(
+    forCarol.keyPackets[0]!.sessionId,
+    forBob.keyPackets[0]!.sessionId
+  );
+  assert.ok(forCarol.keyPackets[0]!.bootstrapEnvelope);
+  await assert.rejects(
+    f.client.decryptMessage({
+      ...receive("bob", "carol-one"),
+      encrypted: forCarol,
+    }),
+    /not an encrypted message recipient/
+  );
+  const relabeled = structuredClone(forCarol);
+  relabeled.keyPackets[0]!.recipientUserId = "bob";
+  await assert.rejects(
+    f.client.decryptMessage({
+      ...receive("bob", "carol-one"),
+      encrypted: relabeled,
+    }),
+    /session identifier/
+  );
+  assert.deepEqual(
+    await f.client.decryptMessage({
+      ...receive("carol", "carol-one"),
+      encrypted: forCarol,
+    }),
+    utf8("carol-one")
+  );
+
+  const established = await encrypt(
+    "both-two",
+    [
+      { userId: "bob", deviceId: "shared-device" },
+      { userId: "carol", deviceId: "shared-device" },
+    ],
+    "established"
+  );
+  assert.equal(established.keyPackets.length, 2);
+  assert.equal(established.keyPackets[0]!.bootstrapEnvelope, undefined);
+  assert.equal(established.keyPackets[1]!.bootstrapEnvelope, undefined);
+  assert.deepEqual(
+    await f.client.decryptMessage({
+      ...receive("bob", "both-two"),
+      encrypted: established,
+    }),
+    utf8("established")
+  );
+  assert.deepEqual(
+    await f.client.decryptMessage({
+      ...receive("carol", "both-two"),
+      encrypted: established,
+    }),
+    utf8("established")
+  );
+  assert.equal(
+    await f.client.needsMessageSession(
+      "alice",
+      "collision",
+      "alice-device",
+      "shared-device",
+      "carol"
+    ),
+    false
+  );
+  assert.equal(
+    await f.client.needsMessageSession(
+      "alice",
+      "collision",
+      "alice-device",
+      "shared-device"
+    ),
+    true
+  );
+  assert.equal(
+    await f.client.needsMessageSession(
+      "alice",
+      "collision",
+      "alice-device",
+      "alice-device"
+    ),
+    false
+  );
+});
+
 test("tampered bootstrap cannot commit state or consume its one-time key", async () => {
   const f = setup();
   const encrypted = await f.client.encryptMessage({
