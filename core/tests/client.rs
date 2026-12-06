@@ -415,6 +415,8 @@ fn a_second_device_is_added_used_and_removed() {
 
     // The tablet is removed: Alice stops sending to it, and listening to it.
     let removed = bob.client.remove_device(tablet.peer().device_id, NOW).unwrap();
+    let retried = bob.client.remove_device(tablet.peer().device_id, NOW + 1).unwrap();
+    assert_eq!((&retried.encoded, &retried.signature), (&removed.encoded, &removed.signature));
     bob.entries.push((removed.encoded, removed.signature));
     let change = alice.client.accept_list(&bob.account_id, &bob.entries[2..], None).unwrap();
     assert_eq!(change.removed, vec![tablet.peer().device_id]);

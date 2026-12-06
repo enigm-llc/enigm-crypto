@@ -42,6 +42,8 @@ const ASKED: u8 = 45;
 const HISTORY_ROTATED: u8 = 46;
 const PENDING_LINK: u8 = 47;
 const VERIFIED: u8 = 49;
+const OBSERVED_LIST: u8 = 50;
+const LAST_REMOVAL: u8 = 51;
 
 /// First byte of the code two users scan to verify each other. Other codes of the
 /// application start differently, so that one cannot be taken for another.
@@ -183,6 +185,52 @@ fn head32(head: &[u8; 64]) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&head[..32]);
     out
+}
+
+fn observed_list(device: &Device, account_id: &[u8]) -> Result<Option<(u32, u32, Vec<u8>)>> {
+    let Some(record) = device.record(OBSERVED_LIST, account_id)? else { return Ok(None) };
+    let mut reader = Reader::new(&record);
+    Ok(Some((reader.u32()?, reader.u32()?, reader.bytes(reader.remaining())?.to_vec())))
+}
+
+fn stage_observation(device: &Device, batch: &mut Batch, account_id: &[u8], era: u32, seq: u32, head: &[u8], actions: &mut Vec<Action>) -> Result<()> {
+    let listed = device.record(DIRECTORY, account_id)?.map(|record| Listed::decode(&record)).transpose()?;
+    if listed.as_ref().is_none_or(|held| (era, seq) > (held.list.era, held.list.seq)) {
+        let prior = observed_list(device, account_id)?;
+        if prior.as_ref().is_none_or(|(e, s, known)| (era, seq) > (*e, *s) ||
+            ((era, seq) == (*e, *s) && head.len() > known.len() && head.starts_with(known))) {
+            batch.put(OBSERVED_LIST, account_id, &[&era.to_be_bytes()[..], &seq.to_be_bytes(), head].concat());
+        } else if let Some((e, s, known)) = prior {
+            if (e, s) == (era, seq) && !known.starts_with(head) && !head.starts_with(&known) {
+                batch.put(ALERT, b"", b"device list fork");
+                actions.push(Action::Alert(b"device list fork".to_vec()));
+            }
+        }
+        actions.push(Action::FetchList(account_id.to_vec()));
+    } else if listed.as_ref().is_some_and(|held| era == held.list.era && !held.list.heads[seq as usize].starts_with(head)) {
+        let reason = [&b"device list differs for "[..], account_id].concat();
+        batch.put(ALERT, b"", &reason);
+        actions.push(Action::Alert(reason));
+    }
+    Ok(())
+}
+
+/// Commit authenticated list information together with the receiver advance. A
+/// restart can then resume proof fetching even after the packet was consumed.
+pub(crate) fn stage_packet_state(device: &Device, batch: &mut Batch, from: &Peer, state: Option<&State>) -> Result<()> {
+    let Some(state) = state else { return Ok(()) };
+    let mut views = [
+        (device.account_id(), state.recipient_era, state.recipient_seq, &state.recipient_head),
+        (from.account_id.as_slice(), state.sender_era, state.sender_seq, &state.sender_head),
+    ];
+    views.sort_by_key(|(_, era, seq, _)| (*era, *seq));
+    if views[0].0 == views[1].0 && views[0].1 == views[1].1 && views[0].2 == views[1].2 && views[0].3 != views[1].3 {
+        batch.put(ALERT, b"", b"device list fork");
+    }
+    for (account, era, seq, head) in views {
+        stage_observation(device, batch, account, era, seq, head, &mut Vec::new())?;
+    }
+    Ok(())
 }
 
 impl Client {
@@ -446,6 +494,18 @@ impl Client {
         change.added = after.iter().filter(|id| !before.contains(id)).copied().collect();
         change.removed = before.iter().filter(|id| !after.contains(id)).copied().collect();
         let mut batch = Batch::new();
+        if proof.is_some() {
+            if let Some((era, seq, head)) = observed_list(&self.device, account_id)? {
+                if era == listed.list.era && seq <= listed.list.seq &&
+                    !listed.list.heads[seq as usize].starts_with(&head) {
+                    self.alert(b"device list fork")?;
+                    return Err(Error::Rejected);
+                }
+                if (listed.list.era, listed.list.seq) >= (era, seq) {
+                    batch.delete(OBSERVED_LIST, account_id);
+                }
+            }
+        }
         batch.put(DIRECTORY, account_id, &listed.encode());
         self.device.write(batch)?;
         // Sessions with devices that left the account are destroyed.
@@ -478,6 +538,11 @@ impl Client {
         listed.list.apply(&encoded, &signed)?;
         listed.proved = Some(listed.list.seq);
         let mut batch = Batch::new();
+        if entry.action == EntryAction::Remove {
+            batch.put(LAST_REMOVAL, &device_id, &crate::encoding::frame(&[&encoded, &signed]));
+        } else {
+            batch.delete(LAST_REMOVAL, &device_id);
+        }
         batch.put(DIRECTORY, &account_id, &listed.encode());
         self.device.write(batch)?;
         Ok(Published { encoded, signature: signed })
@@ -503,7 +568,19 @@ impl Client {
     /// Removes a device from this account and destroys the sessions with it. The history
     /// key must be rotated afterwards.
     pub fn remove_device(&mut self, device_id: [u8; DEVICE_ID], now: u64) -> Result<Published> {
-        let published = self.append_own(device_id, EntryAction::Remove, now)?;
+        let listed = self.listed(self.device.account_id())?.ok_or(Error::State)?;
+        let previous = self.device.record(LAST_REMOVAL, &device_id)?;
+        let published = if let Some(record) = previous.filter(|_| !listed.list.active.iter().any(|member| member.device_id == device_id)) {
+            let parts = crate::encoding::unframe(&record)?;
+            let [encoded, signature] = parts.as_slice() else { return Err(Error::State) };
+            let entry = Entry::decode(encoded)?;
+            if entry.era != listed.list.era || listed.list.heads.get(entry.seq as usize) != Some(&entry_hash(encoded, signature)) {
+                return Err(Error::State);
+            }
+            Published { encoded: encoded.to_vec(), signature: signature.to_vec() }
+        } else {
+            self.append_own(device_id, EntryAction::Remove, now)?
+        };
         self.device.drop_peer(&Peer { account_id: self.device.account_id().to_vec(), device_id })?;
         Ok(published)
     }
@@ -512,6 +589,7 @@ impl Client {
     pub fn recipients(&self, accounts: &[Vec<u8>]) -> Result<Vec<Peer>> {
         let mut out = Vec::new();
         for account_id in accounts {
+            if observed_list(&self.device, account_id)?.is_some() { return Err(Error::State); }
             let listed = self.listed(account_id)?.ok_or(Error::State)?;
             for member in &listed.list.active {
                 let confirmed = listed.proved.is_some_and(|seq| member.added_seq <= seq);
@@ -590,7 +668,7 @@ impl Client {
         self.device.write(batch)
     }
 
-    fn may_send(&self) -> Result<()> {
+    pub(crate) fn may_send(&self) -> Result<()> {
         if self.alerted()?.is_some() {
             Err(Error::State)
         } else {
@@ -732,17 +810,9 @@ impl Client {
     // Receiving
 
     fn compare(&mut self, account_id: &[u8], era: u32, seq: u32, head: &[u8], actions: &mut Vec<Action>) -> Result<()> {
-        let Some(listed) = self.listed(account_id)? else {
-            actions.push(Action::FetchList(account_id.to_vec()));
-            return Ok(());
-        };
-        if era != listed.list.era || seq > listed.list.seq {
-            actions.push(Action::FetchList(account_id.to_vec()));
-        } else if listed.list.heads[seq as usize][..head.len()] != *head {
-            let reason = [&b"device list differs for "[..], account_id].concat();
-            self.alert(&reason)?;
-            actions.push(Action::Alert(reason));
-        }
+        let mut batch = Batch::new();
+        stage_observation(&self.device, &mut batch, account_id, era, seq, head, actions)?;
+        if !batch.is_empty() { self.device.write(batch)?; }
         Ok(())
     }
 
@@ -871,10 +941,11 @@ impl Client {
             }
         }
         let keys = self.own_keys()?;
-        let incoming = self.device.receive(delivery, &keys, now)?;
+        let mut incoming = self.device.receive(delivery, &keys, now)?;
         if let Some(state) = incoming.content_key.state.clone() {
             self.check_state(delivery.from, &state, &mut actions)?;
         }
+        incoming.generation = self.device.generation();
         Ok(Inbound { incoming, actions })
     }
 
@@ -896,13 +967,19 @@ impl Client {
             return Err(Error::Rejected);
         }
         let keys = self.own_keys()?;
-        Ok((self.device.receive_deleted(from, content_hash, packet, &keys, now)?, actions))
+        let (_, state) = self.device.receive_deleted_state(from, content_hash, packet, &keys, now)?;
+        if let Some(state) = state { self.check_state(from, &state, &mut actions)?; }
+        Ok((self.device.generation(), actions))
     }
 
     /// Tries the packets kept for a session again.
     pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
         let keys = self.own_keys()?;
-        self.device.retry(from, sid, &keys, now)
+        let opened = self.device.retry(from, sid, &keys, now)?;
+        for (_, _, incoming) in &opened {
+            if let Some(state) = &incoming.content_key.state { self.check_state(from, state, &mut Vec::new())?; }
+        }
+        Ok(opened)
     }
 
     fn name(peer: &Peer) -> Vec<u8> {

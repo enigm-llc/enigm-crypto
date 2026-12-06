@@ -265,6 +265,7 @@ export class MessagingClient extends Verifier {
       accountId: at(parts, 2),
       deviceId: at(parts, 3),
       identityPublicKey: at(parts, 4),
+      checkpointSize: toNumber(at(parts, 5)),
     };
   }
 

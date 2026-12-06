@@ -340,6 +340,7 @@ impl Device {
         let mut receiver = Receiver::decode(&record)?;
         let received = receiver.receive(&packet, None, &self.device_id, keys, now)?;
         let mut batch = Batch::new();
+        crate::client::stage_packet_state(self, &mut batch, from, received.state.as_ref())?;
         batch.put(RECEIVER, &session, &receiver.encode());
         Ok((received, self.store.commit(batch)?))
     }
@@ -463,6 +464,7 @@ impl Device {
             retention: content_key.retention,
         };
         let mut batch = Batch::new();
+        crate::client::stage_packet_state(self, &mut batch, delivery.from, content_key.state.as_ref())?;
         batch.put(RECEIVER, &session, &receiver.encode());
         let capsule = self.remember(&mut batch, &outline, delivery.from, &content_key.key, delivery.content_hash)?;
         let generation = self.store.commit(batch)?;
@@ -472,14 +474,19 @@ impl Device {
     /// A packet of a message that was deleted before this device received it
     /// (section 8.5). The session moves forward; the key is discarded and nothing is kept.
     pub fn receive_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], keys: &dyn PrivateKeys, now: u64) -> Result<u64> {
+        Ok(self.receive_deleted_state(from, content_hash, packet, keys, now)?.0)
+    }
+
+    pub(crate) fn receive_deleted_state(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], keys: &dyn PrivateKeys, now: u64) -> Result<(u64, Option<State>)> {
         let packet = Packet::decode(packet)?;
         let session = from.session(&packet.sid);
         let record = self.store.get(RECEIVER, &session)?.ok_or(Error::Waiting)?;
         let mut receiver = Receiver::decode(&record)?;
-        message::receive_key(&mut receiver, &packet, content_hash, &self.device_id, keys, now)?;
+        let opened = message::receive_key(&mut receiver, &packet, content_hash, &self.device_id, keys, now)?;
         let mut batch = Batch::new();
+        crate::client::stage_packet_state(self, &mut batch, from, opened.state.as_ref())?;
         batch.put(RECEIVER, &session, &receiver.encode());
-        self.store.commit(batch)
+        Ok((self.store.commit(batch)?, opened.state))
     }
 
     /// Erases what the device keeps about messages: content keys, capsules and packets that

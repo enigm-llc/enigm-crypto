@@ -52,6 +52,7 @@ export interface Opened {
 }
 
 export interface State {
+  readonly checkpointSize: number;
   readonly generation: number;
   readonly restored: boolean;
   readonly accountId: Bytes;

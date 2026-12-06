@@ -664,7 +664,7 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             Arguments::parse(input, 0)?;
             let peer = client.peer();
             let identity = client.identity_public_key()?;
-            out.number(client.device().generation()).flag(client.device().restored()).bytes(&peer.account_id).bytes(&peer.device_id).bytes(&identity)
+            out.number(client.device().generation()).flag(client.device().restored()).bytes(&peer.account_id).bytes(&peer.device_id).bytes(&identity).number(client.checkpoint()?.map_or(0, |checkpoint| checkpoint.size))
         }
         op::MAINTENANCE => {
             let a = Arguments::parse(input, 2)?;
@@ -717,6 +717,12 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             let mut recipients = Vec::new();
             for item in a.list(2)? {
                 recipients.push(Arguments::parse(item, 2)?.peer(0)?);
+            }
+            client.may_send()?;
+            for peer in &recipients {
+                if !client.recipients(std::slice::from_ref(&peer.account_id))?.contains(peer) {
+                    return Err(Error::State);
+                }
             }
             let (built, generation) = client.device().send_remaining(a.bytes(0), &a.array(1)?, &recipients)?;
             out.bytes(&packets(&built)).number(generation)

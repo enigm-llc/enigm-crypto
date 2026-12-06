@@ -1,8 +1,9 @@
+import {decodeBase64, encodeBase64} from "../core/base64.js";
 import {EcPqaiError} from './bridge.js';
 import type {MessagingClient} from './client.js';
 import type {QueueItem, ServiceClient} from './service.js';
 import type {Action, Content, ListChange, Notice, Peer} from './types.js';
-import {type Bytes, frame, number} from './wire.js';
+import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 
 /** What the application gives the driver: time, a little storage, its root keys, and where events go. */
 export interface DriverHost {
@@ -14,7 +15,7 @@ export interface DriverHost {
    * it before anything a call produced leaves the device.
    */
   saveGeneration(generation: number): Promise<void>;
-  /** A small value the driver keeps between runs: the size of the checkpoint it holds, and such. */
+  /** Durable per-device driver state, including an unfinished removal and its encrypted history packets. */
   load(name: string): Promise<string | undefined>;
   save(name: string, value: string): Promise<void>;
   /** Whether the user has a conversation with this account. A setup from an unknown account is rate limited by the core. */
@@ -73,17 +74,27 @@ export class MessagingDriver {
 
   /** The policy and the newest checkpoint. Cheap when nothing changed. */
   async refresh(): Promise<void> {
+    const state = await this.client.state();
+    if (state.restored) throw new Error('Recover the restored store before refreshing.');
+    await this.host.saveGeneration(state.generation);
     const now = this.host.now();
     const policy = await this.api.policy();
     if (!this.policy || hex(this.policy) !== hex(policy)) {
-      await this.client.usePolicy(policy, this.host.roots, now);
+      await this.host.saveGeneration(await this.client.usePolicy(policy, this.host.roots, now));
       this.policy = policy;
     }
-    const size = await this.held('checkpoint');
+    const size = state.checkpointSize;
     const checkpoint = await this.api.checkpoint();
+    // The core authenticates the canonical decimal on the second line of this note.
+    const start = checkpoint.note.indexOf(10) + 1;
+    const end = checkpoint.note.indexOf(10, start);
+    if (!Number.isSafeInteger(checkpoint.size) || checkpoint.size < 0 || !start || end < start ||
+        end - start > 16 || String.fromCharCode(...checkpoint.note.subarray(start, end)) !== String(checkpoint.size)) {
+      throw new Error('Inconsistent checkpoint size.');
+    }
     if (checkpoint.size > size) {
-      await this.client.useCheckpoint(checkpoint.note, await this.api.consistency(size, checkpoint.size), now);
-      await this.host.save('checkpoint', String(checkpoint.size));
+      const generation = await this.client.useCheckpoint(checkpoint.note, await this.api.consistency(size, checkpoint.size), now);
+      await this.host.saveGeneration(generation);
     }
   }
 
@@ -102,7 +113,7 @@ export class MessagingDriver {
         throw error;
       });
       if (!proved) return undefined;
-      if (proved.size !== (await this.held('checkpoint'))) continue;
+      if (proved.size !== (await this.client.state()).checkpointSize) continue;
       const {entries} = await this.api.deviceList(accountId, 0, proved.seq + 1);
       const change = await this.client.acceptList(accountId, entries, proved.proof);
       await this.host.saveGeneration(change.generation);
@@ -167,6 +178,7 @@ export class MessagingDriver {
     for (const [name, kept] of [...this.waiting]) {
       if (!samePeer(kept.from, from)) continue;
       const retried = await this.client.retry(from, kept.sid, this.host.now());
+      await this.host.saveGeneration((await this.client.state()).generation);
       if (!retried.length) continue;
       this.waiting.delete(name);
       for (const message of retried) {
@@ -264,14 +276,17 @@ export class MessagingDriver {
     if (due.receiveKey) await this.api.publishKey('receive', due.receiveKey);
     if (due.policyExpired) await this.refresh();
 
-    let removed = false;
-    for (const deviceId of await this.api.pendingRemovals()) {
-      const entry = await this.client.removeDevice(deviceId, this.host.now());
-      await this.host.saveGeneration(entry.generation);
-      await this.api.appendEntry(entry.entry);
-      removed = true;
+    const journal = await this.host.load('removing-device');
+    const pending = journal?.split(':', 1)[0];
+    if (pending && !/^[a-f0-9]{32}$/.test(pending)) throw new Error('Invalid pending device removal.');
+    const removals = new Set((await this.api.pendingRemovals()).map(hex));
+    if (pending && journal) await this.finishRemoval(pending, journal.slice(pending.length + 1));
+    for (const id of removals) {
+      if (id === pending) continue;
+      await this.host.save('removing-device', id);
+      await this.finishRemoval(id);
     }
-    if (removed || due.rotateHistory) await this.rotateHistory();
+    if (!pending && !removals.size && due.rotateHistory) await this.rotateHistory();
 
     const emptied = await this.api.emptiedAt();
     if (emptied !== undefined && emptied > (await this.held('emptied'))) {
@@ -281,6 +296,49 @@ export class MessagingDriver {
         await this.host.save('emptied', String(emptied));
         await this.host.onEmptied?.();
       }
+    }
+  }
+
+  private async finishRemoval(id: string, rotationRecord = ''): Promise<void> {
+    if (!rotationRecord) {
+      await this.publishRemoval(id);
+      const rotation = await this.client.rotateHistory();
+      await this.host.saveGeneration(rotation.generation);
+      rotationRecord = encodeBase64(frame([
+        number(rotation.newEpoch), rotation.check, rotation.link,
+        ...rotation.packets.map(({to, packet}) => frame([to.accountId, to.deviceId, packet])),
+      ]));
+      await this.host.save('removing-device', id + ':' + rotationRecord);
+    }
+    const [epoch, check, link, ...encodedPackets] = unframe(decodeBase64(rotationRecord));
+    if (!epoch || !check || !link) throw new Error('Incomplete removal rotation.');
+    const newEpoch = toNumber(epoch);
+    let history = await this.api.history();
+    if (history.epoch === newEpoch - 1) {
+      await this.api.rotateHistory(history.epoch, check, link);
+      history = await this.api.history();
+    }
+    if (history.epoch !== newEpoch || !history.check || hex(history.check) !== hex(check))
+      throw new Error('Pending removal rotation differs from service history.');
+    const packets = encodedPackets.map(item => {
+      const [accountId, deviceId, packet] = unframe(item);
+      if (!accountId || !deviceId || !packet) throw new Error('Incomplete removal packet.');
+      return {to: {accountId, deviceId}, packet};
+    });
+    if (packets.length) await this.api.putDetached(packets);
+    await this.host.saveGeneration(await this.client.confirmHistory(history.epoch, history.check, this.host.now()));
+    await this.host.save('removing-device', '');
+  }
+
+  private async publishRemoval(id: string): Promise<void> {
+    const bytes = Uint8Array.from(id.match(/../g)!, pair => parseInt(pair, 16));
+    const {entry, generation} = await this.client.removeDevice(bytes, this.host.now());
+    await this.host.saveGeneration(generation);
+    try {
+      await this.api.appendEntry(entry);
+    } catch (error) {
+      const remote = await this.api.deviceList(this.self.accountId);
+      if (!remote.entries.some(item => hex(item.encoded) === hex(entry.encoded) && hex(item.signature) === hex(entry.signature))) throw error;
     }
   }
 

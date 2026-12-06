@@ -6,7 +6,7 @@ import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
-  EcPqaiError, Envelopes, LogOperator, MessagingClient, PolicyAuthority, SERVICE_PROOF_PURPOSE, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
+  EcPqaiError, MessagingDriver, ServiceClient, Envelopes, LogOperator, MessagingClient, PolicyAuthority, SERVICE_PROOF_PURPOSE, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
   type Created, type Peer, type Published, type Sent,
 } from '../src/messaging/index.ts';
 import {chunks, number, toFlag, toNumber, utf8} from '../src/messaging/wire.ts';
@@ -700,5 +700,34 @@ test('the ceremony tool makes keys and a policy that clients accept', {skip: ski
     }
   } finally {
     rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('refresh anchors each update and resumes from the verified checkpoint', {skip}, async () => {
+  const {directory, service, alice, close} = await world('refresh');
+  let extra: User | undefined;
+  try {
+    const before = await alice.client.state();
+    extra = await createUser(directory, 3, service);
+    const generations: number[] = [];
+    const api = {
+      policy: async () => service.policy,
+      checkpoint: () => service.note(NOW),
+      consistency: (size: number) => service.consistency(size),
+    };
+    const driver = new MessagingDriver(alice.client, api as ServiceClient, alice.peer, {
+      now: () => NOW, roots: service.roots, saveGeneration: async generation => { generations.push(generation); },
+      load: async () => undefined, save: async () => {}, knows: async () => true, onMessage: async () => {},
+    });
+    await driver.refresh();
+    const after = await alice.client.state();
+    assert.deepEqual(generations, [before.generation, before.generation + 1, after.generation]);
+    assert.equal(after.generation, before.generation + 2);
+    assert.equal(after.checkpointSize, extra.checkpointSize);
+    await driver.refresh();
+    assert.equal((await alice.client.state()).generation, after.generation);
+  } finally {
+    extra?.bridge.close();
+    close();
   }
 });
