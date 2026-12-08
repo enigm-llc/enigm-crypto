@@ -10,15 +10,39 @@ CARGO=(cargo "+${TOOLCHAIN}")
 export IPHONEOS_DEPLOYMENT_TARGET=15.1
 # Allowed compiler flags: none. The release binary uses only Cargo.toml's [profile.release];
 # ambient flags (for example `--cfg curve25519_dalek_backend=...` or target-cpu/target-feature
-# overrides) would change which cryptographic backend ships, so they are cleared, not inherited.
-unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTDOCFLAGS
-for target_var in CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS; do
-  unset "${target_var}"
+# overrides) would change which cryptographic backend ships, so no ambient configuration is
+# inherited:
+# - cargo runs under `env -i` with an explicit allowlist, which drops RUSTFLAGS, RUSTC_WRAPPER and
+#   every CARGO_* variable (Cargo reads CARGO_BUILD_*, CARGO_TARGET_*, CARGO_PROFILE_* as config);
+# - cargo runs from native/, and the build refuses if any .cargo/config(.toml) exists there or in
+#   any ancestor directory, or in the effective CARGO_HOME.
+NATIVE="${ROOT}/native"
+CARGO_HOME_DIR="${CARGO_HOME:-${HOME}/.cargo}"
+config_dirs=("${CARGO_HOME_DIR}")
+dir="${NATIVE}"
+while :; do
+  config_dirs+=("${dir}/.cargo")
+  [[ "${dir}" == "/" ]] && break
+  dir="$(dirname "${dir}")"
 done
-if [[ -e "${ROOT}/native/.cargo/config.toml" || -e "${ROOT}/native/.cargo/config" || -e "${ROOT}/.cargo/config.toml" || -e "${ROOT}/.cargo/config" ]]; then
-  echo "Refusing to build: a Cargo config file in the repository could inject compiler flags." >&2
-  exit 1
-fi
+for config_dir in "${config_dirs[@]}"; do
+  for name in config.toml config; do
+    if [[ -e "${config_dir}/${name}" ]]; then
+      echo "Refusing to build: ${config_dir}/${name} could inject compiler flags or profile overrides." >&2
+      exit 1
+    fi
+  done
+done
+clean_env=(
+  env -i
+  "PATH=${PATH}"
+  "HOME=${HOME}"
+  "TMPDIR=${TMPDIR:-/tmp}"
+  "CARGO_HOME=${CARGO_HOME_DIR}"
+  "RUSTUP_HOME=${RUSTUP_HOME:-${HOME}/.rustup}"
+  "IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET}"
+)
+[[ -n "${DEVELOPER_DIR:-}" ]] && clean_env+=("DEVELOPER_DIR=${DEVELOPER_DIR}")
 TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
 NAME=EnigmCryptoNative
 VERSION="$(node -p "require('${ROOT}/package.json').version")"
@@ -29,7 +53,7 @@ rm -rf "${WORK}" "${OUT}"
 mkdir -p "${WORK}"
 args=()
 for target in "${TARGETS[@]}"; do
-  "${CARGO[@]}" build --manifest-path "${ROOT}/native/Cargo.toml" --release --locked --lib --target "${target}"
+  (cd "${NATIVE}" && "${clean_env[@]}" "${CARGO[@]}" build --manifest-path "${NATIVE}/Cargo.toml" --release --locked --lib --target "${target}")
   framework="${WORK}/${target}/${NAME}.framework"
   mkdir -p "${framework}"
   cp "${ROOT}/native/target/${target}/release/libenigm_crypto_native.dylib" "${framework}/${NAME}"

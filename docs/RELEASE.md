@@ -80,6 +80,7 @@ node scripts/verify-release.mjs --tag v1.0.1
 npm run test:native
 npm run test:bridge
 npm run test:jsi-bridge
+bash scripts/test-native-build-isolation.sh
 cargo +1.99.0 install cargo-audit --version 0.23.0 --locked
 cargo +1.99.0 audit --file native/Cargo.lock
 ```
