@@ -806,3 +806,54 @@ test("established sessions do not need a new proof and the local device must bel
   await encryptTo(f, { userId: "bob", deviceId: "bob-device" });
   await assert.rejects(encryptTo(f, { userId: "mallory", deviceId: "alice-device" }), /must belong to the sending account/);
 });
+
+test("recipient fields changed during transparency verification cannot redirect the session", async () => {
+  const f = setup();
+  const target = await newSessionTarget(f);
+  const attacker = generateIdentity((length) => new Uint8Array(length).fill(5));
+  const attackerTarget = {
+    encodedIdentity: encodeBase64(encodePublicIdentity(publicIdentity(attacker))),
+    encodedBundle: encodeBase64(
+      encodePublicKemBundle(publicKemBundle(generateKemBundle(attacker, Date.now() + 600000, random)))
+    ),
+    identityKeyId: encodeBase64(attacker.keyId),
+  };
+  const mutable: Record<string, unknown> = { ...target };
+  let verifiedKeyId: string | undefined;
+  let verifiedProof: unknown;
+  // The caller swaps the identity, bundle and key id once Bob's proof is being verified.
+  const racing = {
+    logPublicKey: f.transparency.logPublicKey,
+    verifyIdentity: async (args: Parameters<typeof f.transparency.verifyIdentity>[0]) => {
+      verifiedKeyId = args.identityKeyId;
+      verifiedProof = args.proof;
+      Object.assign(mutable, attackerTarget);
+      return f.transparency.verifyIdentity(args);
+    },
+  };
+  const sealedTo: unknown[][] = [];
+  const device = {
+    ...f.device,
+    sealSession: (...args: Parameters<typeof f.device.sealSession>) => {
+      sealedTo.push([args[1], args[2], args[6]]);
+      return f.device.sealSession(...args);
+    },
+  };
+  const client = createEnigmMessageClient({
+    device, sessions: f.sessions, randomSource: random,
+    logPublicKey: f.transparency.logPublicKey, transparency: racing,
+  });
+  const encrypted = await encryptTo(f, mutable, client);
+  assert.equal(verifiedKeyId, encodeBase64(f.bob.keyId));
+  // The session root was sealed to Bob's verified identity, bundle and key id only.
+  assert.deepEqual(sealedTo, [[target.encodedIdentity, target.encodedBundle, target.identityKeyId]]);
+  // The verifier received a private copy of the proof, not the caller's mutable object.
+  assert.notStrictEqual(verifiedProof, target.transparencyProof);
+  assert.deepEqual(verifiedProof, target.transparencyProof);
+  // Bob can read the message.
+  const opened = await f.client.decryptMessage({
+    accountId: "bob", conversationId: "c", messageId: "kt", currentDeviceId: "bob-device",
+    expectedSenderUserId: "alice", encrypted,
+  });
+  assert.equal(new TextDecoder().decode(opened), "transparency gate");
+});

@@ -76,6 +76,49 @@ type DecryptMessageInputEnigmV2 = {
   encrypted: EncryptedMessageEnigmV2;
 };
 
+/** Copies a recipient target, including its transparency proof, into data the client owns. */
+const snapshotTarget = (target: MessageDeviceTargetEnigmV2): MessageDeviceTargetEnigmV2 => {
+  const { userId, deviceId, encodedIdentity, encodedBundle, identityKeyId, transparencyProof } = target;
+  return {
+    userId,
+    deviceId,
+    ...(encodedIdentity === undefined ? {} : { encodedIdentity }),
+    ...(encodedBundle === undefined ? {} : { encodedBundle }),
+    ...(identityKeyId === undefined ? {} : { identityKeyId }),
+    ...(transparencyProof === undefined
+      ? {}
+      : { transparencyProof: JSON.parse(JSON.stringify(transparencyProof)) as EnigmTransparencyProof }),
+  };
+};
+
+const snapshotEncryptInput = <
+  T extends {
+    accountId: string;
+    conversationId: string;
+    messageId: string;
+    senderDeviceId: string;
+    senderBinding: { identityKeyId: string; bindingSignature: string; accountCommitment: string; deviceCommitment: string };
+    plaintext: Uint8Array;
+    targets: readonly MessageDeviceTargetEnigmV2[];
+  },
+>(input: T, maximumMessageBytes: number) => {
+  const { accountId, conversationId, messageId, senderDeviceId, senderBinding, plaintext, targets } = input;
+  const { identityKeyId, bindingSignature, accountCommitment, deviceCommitment } = senderBinding;
+  if (plaintext.length > maximumMessageBytes) throw new Error("EnigmV2 message is too large.");
+  if (!Array.isArray(targets)) throw new Error("Invalid EnigmV2 message device target count.");
+  const count = targets.length;
+  if (count < 1 || count > 100) throw new Error("Invalid EnigmV2 message device target count.");
+  return {
+    accountId,
+    conversationId,
+    messageId,
+    senderDeviceId,
+    senderBinding: { identityKeyId, bindingSignature, accountCommitment, deviceCommitment },
+    plaintext,
+    targets: Array.from({ length: count }, (_, index) => snapshotTarget(targets[index]!)),
+  };
+};
+
 export const createEnigmMessageClient = (options: {
   randomSource: RandomSource;
   device: ReturnType<typeof createEnigmDeviceClient>;
@@ -276,7 +319,7 @@ export const createEnigmMessageClient = (options: {
           )
           .then((exists) => !exists);
 
-  const encryptMessageEnigmV2 = async (input: {
+  const encryptMessageEnigmV2 = async (callerInput: {
     accountId: string;
     conversationId: string;
     messageId: string;
@@ -290,10 +333,11 @@ export const createEnigmMessageClient = (options: {
     plaintext: Uint8Array;
     targets: readonly MessageDeviceTargetEnigmV2[];
   }): Promise<EncryptedMessageEnigmV2> => {
-    if (input.plaintext.length > maximumMessageBytes) throw new Error("EnigmV2 message is too large.");
-    if (input.targets.length < 1 || input.targets.length > 100) {
-      throw new Error("Invalid EnigmV2 message device target count.");
-    }
+    // Read every caller-owned field exactly once, before the first await. Verification, sealing,
+    // session addressing and packet attribution all use this snapshot, so mutating the input (or
+    // a getter returning different values) while a transparency check is pending cannot make the
+    // client verify one recipient identity and seal to another.
+    const input = snapshotEncryptInput(callerInput, maximumMessageBytes);
     const uniqueTargets = new Set(
       input.targets.map((target) => target.deviceId)
     );
