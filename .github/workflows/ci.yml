@@ -114,7 +114,13 @@ jobs:
       - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --example bridge
       - name: WebAssembly core (the release build script)
         run: bash scripts/build-wasm-core.sh
-      - run: node --import tsx --test test/messaging.test.ts
+      - name: Build the package (the ceremony tool runs against it)
+        run: npm run build
+      - name: Messaging layer against the real core, no test skipped
+        shell: bash
+        run: |
+          node --import tsx --test --test-reporter=tap test/messaging.test.ts | tee messaging.tap
+          grep -qx '# skipped 0' messaging.tap
       - name: Audit Rust dependencies
         run: |
           cargo +1.99.0 install cargo-audit --version 0.23.0 --locked
