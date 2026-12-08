@@ -426,12 +426,13 @@ fn a_second_device_is_added_used_and_removed() {
     assert!(alice.client.accept_keys(&tablet.peer(), Some((&setup_key.encoded, &setup_key.signature)), None, NOW).is_err());
 }
 
-#[test]
-fn a_different_list_shown_to_a_contact_is_detected() {
-    let directory = Directory::new("split-view");
+/// Bob's device signed two different second entries: one is what Bob holds, the other is what
+/// the service (and a lying log) shows Alice. Alice then writes to Bob; her setup says which
+/// list of Bob's account she sees. Returns both users, the log and her message.
+fn split_view(directory: &Directory) -> (User, User, Log, ecpqai_core::device::Outgoing) {
     let mut log = Log::default();
-    let mut alice = user(&directory, 1, &mut log);
-    let bob = user(&directory, 2, &mut log);
+    let mut alice = user(directory, 1, &mut log);
+    let bob = user(directory, 2, &mut log);
 
     // Bob's device signs two different second entries. One is what Bob holds; the other is
     // what the service shows Alice. Made from a copy of Bob's store taken before.
@@ -461,6 +462,14 @@ fn a_different_list_shown_to_a_contact_is_detected() {
     // Alice writes to Bob. Her setup says which list of Bob's account she sees.
     alice.client.prepare_session(&bob.peer(), b"", NOW).unwrap();
     let sent = alice.client.send(&CONVERSATION, std::slice::from_ref(&account_id), message::KEPT, &text(b"hi"), NOW).unwrap();
+    (alice, bob, log, sent)
+}
+
+#[test]
+fn a_different_list_shown_to_a_contact_is_detected() {
+    let directory = Directory::new("split-view");
+    let (mut alice, mut bob, log, sent) = split_view(&directory);
+    let account_id = bob.account_id.clone();
     let inbound = deliver(&mut bob, &alice, &sent, NOW).unwrap();
     assert!(inbound.actions.iter().any(|action| matches!(action, Action::Alert(_))));
     // Bob's device stops sending until the user has dealt with it.
@@ -906,4 +915,92 @@ fn emptying_the_account_erases_history_and_keeps_devices_and_contacts() {
     let capsule = next.capsule.unwrap();
     assert_eq!(&capsule[..4], &[0, 0, 0, 2]);
     assert_eq!(alice.client.device().read_history(&next.object.bytes, &capsule, &CONVERSATION, &message_id(&next.object.bytes), &me).unwrap().body, b"new");
+}
+
+#[test]
+fn a_deleted_message_still_reports_a_newer_list_of_its_sender() {
+    let directory = Directory::new("deleted-newer-list");
+    let (mut alice, mut bob, mut log) = connected(&directory);
+    let first = alice.client.send(&CONVERSATION, std::slice::from_ref(&bob.account_id), message::KEPT, &text(b"1"), NOW).unwrap();
+    deliver(&mut bob, &alice, &first, NOW).unwrap();
+    alice.client.device().accepted(&bob.peer(), 0).unwrap();
+
+    // Alice adds a device once the session is running. Her next message is deleted at the
+    // service before Bob fetches it; its packet still says her list moved on, and Bob acts
+    // on it as on any packet: he asks for the list and holds sending until it is proved.
+    let added = alice.client.add_device([0x21; 16], &signature::public_key(&signature::PrivateKey { ed25519: Zeroizing::new([0x21; 32]), ml_dsa: Zeroizing::new([0x22; 32]) }).unwrap(), NOW).unwrap();
+    alice.entries.push((added.encoded, added.signature));
+    log.record(&alice.list());
+    let second = alice.client.send(&CONVERSATION, std::slice::from_ref(&bob.account_id), message::KEPT, &text(b"2"), NOW).unwrap();
+    let packet = &second.packets.iter().find(|(peer, _)| peer == &bob.peer()).unwrap().1;
+    let (_, actions) = bob.client.receive_deleted(&alice.peer(), &second.object.content_hash, packet, true, NOW).unwrap();
+    assert!(actions.contains(&Action::FetchList(alice.account_id.clone())));
+    let accounts = [alice.account_id.clone()];
+    assert_eq!(bob.client.recipients(&accounts).err(), Some(Error::State));
+    bob.sync(&log, NOW);
+    bob.client.accept_list(&alice.account_id, &alice.entries[1..], Some(&log.proof(&alice.account_id))).unwrap();
+    assert_eq!(bob.client.recipients(&accounts).unwrap().len(), 2);
+}
+
+#[test]
+fn a_newer_list_seen_in_a_packet_holds_sending_until_proved_even_after_a_restart() {
+    let directory = Directory::new("observed-list");
+    let mut log = Log::default();
+    let mut alice = user(&directory, 1, &mut log);
+    let mut bob = user(&directory, 2, &mut log);
+    alice.sync(&log, NOW);
+    bob.sync(&log, NOW);
+    alice.learn(&bob, &log, NOW);
+    bob.learn(&alice, &log, NOW);
+
+    // Alice adds a device after Bob learned her list, and the log records her new list.
+    let added = alice.client.add_device([0x21; 16], &signature::public_key(&signature::PrivateKey { ed25519: Zeroizing::new([0x21; 32]), ml_dsa: Zeroizing::new([0x22; 32]) }).unwrap(), NOW).unwrap();
+    alice.entries.push((added.encoded, added.signature));
+    log.record(&alice.list());
+
+    // Her setup to Bob says her list has moved on. Bob asks for it, and until he holds it
+    // with a proof he sends to none of her devices: sending to the list he holds would leave
+    // out the device she added.
+    alice.client.prepare_session(&bob.peer(), b"", NOW).unwrap();
+    let sent = alice.client.send(&CONVERSATION, std::slice::from_ref(&bob.account_id), message::KEPT, &text(b"hi"), NOW).unwrap();
+    let inbound = deliver(&mut bob, &alice, &sent, NOW).unwrap();
+    assert!(inbound.actions.contains(&Action::FetchList(alice.account_id.clone())));
+    let accounts = [alice.account_id.clone()];
+    assert_eq!(bob.client.recipients(&accounts).err(), Some(Error::State));
+
+    // What the packet said was stored with it: a restart does not forget it.
+    let (file, account_id, device_id, held) = (bob.store_file.clone(), bob.account_id.clone(), bob.peer().device_id, bob.held_checkpoint);
+    drop(bob);
+    let mut bob = Client::open(Store::open(&file, &STORAGE_KEY, 0, random(9000)).unwrap(), &account_id, &device_id, random(9001)).unwrap();
+    assert_eq!(bob.recipients(&accounts).err(), Some(Error::State));
+
+    // A list without a proof is not enough; the list the log proves releases sending.
+    bob.accept_list(&alice.account_id, &alice.entries[1..], None).unwrap();
+    assert_eq!(bob.recipients(&accounts).err(), Some(Error::State));
+    bob.accept_checkpoint(&log.note(NOW), &log.consistency_from(held), NOW).unwrap();
+    bob.accept_list(&alice.account_id, &[], Some(&log.proof(&alice.account_id))).unwrap();
+    assert_eq!(bob.recipients(&accounts).unwrap().len(), 2);
+}
+
+#[test]
+fn remaining_packets_go_only_to_verified_devices_and_stop_on_an_alert() {
+    let directory = Directory::new("send-remaining");
+    let (mut alice, bob, _log) = connected(&directory);
+    let sent = alice.client.send(&CONVERSATION, std::slice::from_ref(&bob.account_id), message::KEPT, &text(b"1"), NOW).unwrap();
+    let id = message_id(&sent.object.bytes);
+
+    // Devices that no verified list holds get nothing, whoever names them.
+    let stranger = Peer { account_id: bob.account_id.clone(), device_id: [0x44; 16] };
+    let unknown = Peer { account_id: vec![9; 16], device_id: [0x45; 16] };
+    for peer in [stranger, unknown] {
+        assert_eq!(alice.client.send_remaining(&CONVERSATION, &id, &[bob.peer(), peer]).err(), Some(Error::State));
+    }
+    assert!(alice.client.send_remaining(&CONVERSATION, &id, &[bob.peer()]).is_ok());
+
+    // An alert stops these packets as it stops every other.
+    let mut shown = bob.client.verification_code(&alice.account_id).unwrap();
+    let last = shown.len() - 1;
+    shown[last] ^= 1;
+    assert_eq!(alice.client.verify_scanned(&shown).err(), Some(Error::Rejected));
+    assert_eq!(alice.client.send_remaining(&CONVERSATION, &id, &[bob.peer()]).err(), Some(Error::State));
 }
