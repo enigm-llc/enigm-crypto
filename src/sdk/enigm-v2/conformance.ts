@@ -167,6 +167,36 @@ export const verifySecureStateStoreConformance = async (
   }
 };
 
+type DeviceKeyLoad = Awaited<ReturnType<DeviceKeyStore["load"]>>;
+
+/** Every private buffer the SDK wipes after using a load. */
+const privateBuffers = (state: DeviceKeyLoad): Uint8Array[] => [
+  state.identity.mlDsaSeed,
+  state.identity.ed25519SecretKey,
+  ...state.bundles.flatMap((item) => [item.bundle.mlKemSeed, item.bundle.x25519SecretKey]),
+];
+
+/** Copies of every private key, with bundles keyed by their key id. */
+const privateKeyBytes = (state: DeviceKeyLoad): Map<string, Uint8Array[]> => {
+  const keys = new Map<string, Uint8Array[]>([
+    ["identity", [state.identity.mlDsaSeed.slice(), state.identity.ed25519SecretKey.slice()]],
+  ]);
+  for (const item of state.bundles) {
+    const id = `bundle:${encodeBase64(item.bundle.keyId)}`;
+    expect(!keys.has(id), "a load returned the same bundle key id twice");
+    keys.set(id, [item.bundle.mlKemSeed.slice(), item.bundle.x25519SecretKey.slice()]);
+  }
+  return keys;
+};
+
+const sameKeyBytes = (actual: Map<string, Uint8Array[]>, expected: Map<string, Uint8Array[]>): boolean =>
+  actual.size === expected.size &&
+  [...expected].every(([id, buffers]) => {
+    const other = actual.get(id);
+    return other !== undefined && other.length === buffers.length &&
+      buffers.every((buffer, index) => equal(other[index]!, buffer));
+  });
+
 /**
  * Verifies a DeviceKeyStore for a disposable `accountId` holding at least one one-time
  * (non-last-resort) bundle. One one-time key is claimed and consumed.
@@ -182,22 +212,13 @@ export const verifyDeviceKeyStoreConformance = async (
     ["loads return independently owned private buffers", async () => {
       const first = await load();
       const second = await load();
-      expect(first.identity.mlDsaSeed !== second.identity.mlDsaSeed &&
-        first.identity.ed25519SecretKey !== second.identity.ed25519SecretKey,
-      "two loads share identity key buffers");
-      const snapshot = second.identity.mlDsaSeed.slice();
-      // The SDK wipes loaded keys after every operation; that must not destroy stored keys.
-      first.identity.mlDsaSeed.fill(0);
-      first.identity.ed25519SecretKey.fill(0);
-      for (const item of first.bundles) {
-        item.bundle.mlKemSeed.fill(0);
-        item.bundle.x25519SecretKey.fill(0);
-      }
-      expect(equal(second.identity.mlDsaSeed, snapshot), "wiping one load changed another");
-      const third = await load();
-      expect(equal(third.identity.mlDsaSeed, snapshot), "wiping a load destroyed the stored identity");
-      expect(third.bundles.every((item) => item.bundle.mlKemSeed.some((byte) => byte !== 0)),
-        "wiping a load destroyed a stored bundle");
+      const original = privateKeyBytes(second);
+      // The SDK wipes every private buffer of a load after each operation (device-keys.ts). That
+      // must not change another load or the stored keys, whatever views the adapter returns.
+      for (const buffer of privateBuffers(first)) buffer.fill(0);
+      expect(sameKeyBytes(privateKeyBytes(second), original), "wiping one load changed another");
+      expect(sameKeyBytes(privateKeyBytes(await load()), original),
+        "wiping a load destroyed a stored identity or bundle key");
     }],
     ["a one-time bundle is available", async () => {
       const item = (await load()).bundles.find((candidate) => !candidate.lastResort);
@@ -210,6 +231,9 @@ export const verifyDeviceKeyStoreConformance = async (
       const keyId = oneTimeKeyId!;
       expect(typeof store.reserveForSession === "function" && typeof store.consumeForSession === "function",
         "reserveForSession and consumeForSession are required by the message SDK");
+      // Consumption requires a matching reservation; it must not reserve implicitly.
+      await expectRejection(() => store.consumeForSession!(options.accountId, keyId, "conformance-claim-a"),
+        "consumeForSession accepted a key that was never reserved");
       await store.reserveForSession!(options.accountId, keyId, "conformance-claim-a");
       await store.reserveForSession!(options.accountId, keyId, "conformance-claim-a");
       await expectRejection(() => store.reserveForSession!(options.accountId, keyId, "conformance-claim-b"),

@@ -73,7 +73,9 @@ test("secure state store violations are reported by check", async () => {
   }
 });
 
-const deviceStore = (options: { shareBuffers?: boolean; loseClaims?: boolean } = {}): DeviceKeyStore => {
+const deviceStore = (
+  options: { shareBuffers?: boolean; aliasClassicKeys?: boolean; loseClaims?: boolean; implicitReserve?: boolean } = {}
+): DeviceKeyStore => {
   const random = (length: number) => new Uint8Array(length).fill(3);
   const identity = generateIdentity(random);
   const state = {
@@ -91,11 +93,23 @@ const deviceStore = (options: { shareBuffers?: boolean; loseClaims?: boolean } =
     if (existing !== undefined && existing !== claimId && !options.loseClaims) throw new Error("claimed by another session");
     claims.set(keyId, claimId);
   };
+  // Distinct Uint8Array objects that still view the stored Ed25519/X25519 bytes.
+  const view = (bytes: Uint8Array) => new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const aliased = () => {
+    const copy = structuredClone(state);
+    copy.identity.ed25519SecretKey = view(state.identity.ed25519SecretKey);
+    copy.bundles.forEach((item, index) => { item.bundle.x25519SecretKey = view(state.bundles[index]!.bundle.x25519SecretKey); });
+    return copy;
+  };
   return {
-    load: async () => (options.shareBuffers ? state : structuredClone(state)),
+    load: async () => (options.shareBuffers ? state : options.aliasClassicKeys ? aliased() : structuredClone(state)),
     consume: async (_account, keyId) => { consumed.add(keyId); },
     reserveForSession: async (_account, keyId, claimId) => claim(keyId, claimId),
-    consumeForSession: async (_account, keyId, claimId) => { await claim(keyId, claimId); consumed.add(keyId); },
+    consumeForSession: async (_account, keyId, claimId) => {
+      if (options.implicitReserve) await claim(keyId, claimId);
+      else if (claims.get(keyId) !== claimId) throw new Error("no matching reservation");
+      consumed.add(keyId);
+    },
   };
 };
 
@@ -107,7 +121,11 @@ test("a correct device key store passes", async () => {
 test("device key stores that share buffers or accept competing claims fail", async () => {
   assert.ok((await failedChecks(verifyDeviceKeyStoreConformance(deviceStore({ shareBuffers: true }), { accountId: "a" })))
     .includes("loads return independently owned private buffers"));
+  assert.ok((await failedChecks(verifyDeviceKeyStoreConformance(deviceStore({ aliasClassicKeys: true }), { accountId: "a" })))
+    .includes("loads return independently owned private buffers"));
   assert.ok((await failedChecks(verifyDeviceKeyStoreConformance(deviceStore({ loseClaims: true }), { accountId: "a" })))
+    .includes("session claims are idempotent and exclusive"));
+  assert.ok((await failedChecks(verifyDeviceKeyStoreConformance(deviceStore({ implicitReserve: true }), { accountId: "a" })))
     .includes("session claims are idempotent and exclusive"));
   const { reserveForSession: _reserve, consumeForSession: _consume, ...withoutClaims } = deviceStore();
   assert.ok((await failedChecks(verifyDeviceKeyStoreConformance(withoutClaims, { accountId: "a" })))

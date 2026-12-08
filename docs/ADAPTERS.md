@@ -61,8 +61,10 @@ await verifyDeviceKeyStoreConformance(deviceKeys, { accountId: 'enigm-conformanc
 
 They reject with `AdapterConformanceError` (whose `report` lists every failed check) when records
 are lost, truncated or merged, `exclusive` lets operations for one account overlap or loses
-read-modify-write updates, a failed operation keeps the lock, loads share private key buffers
-(the SDK wipes them after use), or session claims are not idempotent and exclusive. The device
+read-modify-write updates, a failed operation keeps the lock, wiping any private key of one load
+(identity or bundle, as the SDK does after use) changes another load or the stored keys,
+`consumeForSession` accepts a key without a matching reservation, or session claims are not
+idempotent and exclusive. The device
 check claims and consumes one one-time key of that account.
 
 These checks run in one process and cannot prove the remaining properties. Verify them on device

@@ -28,7 +28,8 @@ proof. Integrators upgrading from `1.0.0` must pass `transparency` to `createEni
   or in any ancestor directory; `scripts/test-native-build-isolation.sh` proves each case.
 - Add `verifySecureStateStoreConformance` and `verifyDeviceKeyStoreConformance`, shipped checks
   that hosts run against production adapters on device (atomic replacement, per-account
-  serialization, lock release, private-buffer ownership, idempotent one-time key claims), and
+  serialization, lock release, ownership of every private key buffer, reservation before
+  consumption, idempotent one-time key claims), and
   document the crash, cross-process and backup-restore procedures they cannot cover.
 - Document which privacy and security statements this release supports, the claims it does not
   (metadata hiding, anonymity, certification, forward secrecy for recoverable history), and host
