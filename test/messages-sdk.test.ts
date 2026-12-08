@@ -107,8 +107,9 @@ const setup = (settings: { failSessionConsumeOnce?: boolean } = {}) => {
     deviceId: "bob-device",
     identityKey: bob.keyId,
   });
+  const transparencyStore = memory();
   const transparency = createEnigmTransparencyVerifier({
-    store: memory(),
+    store: transparencyStore,
     logPublicKey,
     origin: "keys.localhost/v1",
     witnesses: [witnessed(bobProofFixture)],
@@ -149,6 +150,7 @@ const setup = (settings: { failSessionConsumeOnce?: boolean } = {}) => {
   return {
     client,
     transparency,
+    transparencyStore,
     bobProof: bobProofFixture.proof,
     device,
     sessions,
@@ -766,12 +768,17 @@ test("new sessions require fresh witness quorum even for previously trusted iden
   const unwitnessed = buildProof(1, 7, { accountId: "bob", deviceId: "bob-device", identityKey: f.bob.keyId }).proof;
   await assert.rejects(encryptTo(f, { ...target, transparencyProof: unwitnessed }), /WITNESS_QUORUM_UNAVAILABLE/);
   // Trust the identity once with fresh witnesses, then let the cosignature age past the window.
-  await f.transparency.verifyIdentity({
+  // The later verifier reads the same trust store, so the identity is already trusted there.
+  const before = JSON.stringify([...f.transparencyStore.rows]);
+  const trusted = await f.transparency.verifyIdentity({
     accountId: "alice", expectedAccountId: "bob", expectedDeviceId: "bob-device",
     identityKeyId: target.identityKeyId, proof: f.bobProof,
   });
+  assert.equal(trusted.quorumMet, true);
+  const trustedState = JSON.stringify([...f.transparencyStore.rows]);
+  assert.notEqual(trustedState, before, "the first verification must persist trust");
   const later = createEnigmTransparencyVerifier({
-    store: { read: async () => null, write: async () => {}, delete: async () => {}, exclusive: async (_id, action) => action() },
+    store: f.transparencyStore,
     logPublicKey: f.transparency.logPublicKey,
     origin: "keys.localhost/v1",
     witnesses: [witnessed(buildProof(1, 7, { accountId: "bob", deviceId: "bob-device", identityKey: f.bob.keyId }))],
@@ -784,6 +791,15 @@ test("new sessions require fresh witness quorum even for previously trusted iden
     logPublicKey: f.transparency.logPublicKey, transparency: later,
   });
   await assert.rejects(encryptTo(f, target, client), /WITNESS_QUORUM_UNAVAILABLE/);
+  // Rejecting stale evidence leaves the stored trust and checkpoint unchanged.
+  assert.equal(JSON.stringify([...f.transparencyStore.rows]), trustedState);
+  // Without requiring fresh witnesses the same store does accept the trusted identity, so the
+  // rejection above comes from the fresh-quorum requirement, not from an untrusted identity.
+  const relaxed = await later.verifyIdentity({
+    accountId: "alice", expectedAccountId: "bob", expectedDeviceId: "bob-device",
+    identityKeyId: target.identityKeyId, proof: f.bobProof,
+  });
+  assert.equal(relaxed.quorumMet, false);
   // A verifier configured without witnesses can never satisfy fresh quorum.
   const noWitnesses = createEnigmTransparencyVerifier({
     store: { read: async () => null, write: async () => {}, delete: async () => {}, exclusive: async (_id, action) => action() },
