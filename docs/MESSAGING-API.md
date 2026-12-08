@@ -120,9 +120,9 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 35 object inspect | object | conversation, message identifier, sender account, sender device, retention, content hash |
 | 36 log node hash | left, right | hash |
 | 37 log map node | key, value, left or empty, right or empty | hash, priority of the key |
-| 100 create | path, storage key, known generation, device secret, account, time, era, head of the previous era | device, entry, signature, setup key, signature, receive key, signature, generation |
-| 101 join | path, storage key, known generation, device secret, account, time | device, identity key, setup key, signature, receive key, signature, generation |
-| 102 open | path, storage key, known generation, device secret, account, device | restored, generation |
+| 100 create | absolute store path, storage key, known generation, device secret, account, time, era, head of the previous era | device, entry, signature, setup key, signature, receive key, signature, generation |
+| 101 join | absolute store path, storage key, known generation, device secret, account, time | device, identity key, setup key, signature, receive key, signature, generation |
+| 102 open | absolute store path, storage key, known generation, device secret, account, device | restored, generation |
 | 103 close | | |
 | 104 state | | generation, restored, account, device, identity key |
 | 110 maintenance | time, queue empty | receive key, signature, setup key, signature, rotate history, policy expired, generation |

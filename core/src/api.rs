@@ -343,13 +343,31 @@ fn text(bytes: &[u8]) -> Result<&str> {
     core::str::from_utf8(bytes).map_err(|_| Error::Input)
 }
 
+/// The file of a store, as the application names it: an absolute path to a file, with no
+/// `.` or `..` step and no NUL. A relative path would depend on the working directory, and a
+/// `..` step could leave the directory the application meant.
+#[cfg(feature = "messaging")]
+fn store_path(bytes: &[u8]) -> Result<&Path> {
+    use std::path::Component;
+    let text = text(bytes)?;
+    let path = Path::new(text);
+    // Components drop a `.` inside a path, so the steps are checked as written as well.
+    let plain = path.components().all(|component| matches!(component, Component::Prefix(_) | Component::RootDir | Component::Normal(_)))
+        && !text.split(['/', '\\']).any(|step| step == "." || step == "..");
+    if text.contains('\0') || text.ends_with('/') || !path.is_absolute() || !plain || path.file_name().is_none() {
+        return Err(Error::Input);
+    }
+    Ok(path)
+}
+
 #[cfg(feature = "messaging")]
 fn open_store(arguments: &Arguments) -> Result<Store> {
+    let path = store_path(arguments.bytes(0))?;
     let key: [u8; 32] = arguments.array(1)?;
     if arguments.bytes(3).len() < 32 {
         return Err(Error::Input);
     }
-    Store::open(Path::new(text(arguments.bytes(0))?), &key, arguments.number(2)?, random::system(arguments.bytes(3)))
+    Store::open(path, &key, arguments.number(2)?, random::system(arguments.bytes(3)))
 }
 
 /// The operations that need no device. `None` for any other operation.

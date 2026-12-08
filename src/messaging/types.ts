@@ -17,7 +17,7 @@ export type SignedEntry = Published;
 
 /** Where the store lives and what protects it. */
 export interface StoreOptions {
-  /** Path of the store file. */
+  /** Absolute path of the store file, without `.` or `..` steps. */
   readonly path: string;
   /** 32 bytes, sealed by the platform's hardware key and opened once per unlock. */
   readonly storageKey: Bytes;

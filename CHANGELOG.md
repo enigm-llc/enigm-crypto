@@ -35,6 +35,7 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
     operation numbers (the defect fixed in the primitive engine's bridge), and runs in Hermes
     under sanitizers in CI and release gates.
   - A short session identifier is an input error instead of a panic.
+  - The store path must be absolute, name a file and have no `.` or `..` step.
 
 - Harden the iOS JSI bridge: reject non-finite, fractional, negative and out-of-range
   `byteOffset`/`byteLength` values (NaN previously bypassed the bounds check) and read every

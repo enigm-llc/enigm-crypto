@@ -69,3 +69,29 @@ fn a_session_is_created_used_and_released() {
     unsafe { ecpqai_session_free(handle) };
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn a_store_path_must_be_absolute_and_plain() {
+    let directory = std::env::temp_dir().join(format!("ecpqai-ffi-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(directory.join("inner")).unwrap();
+    let (key, secret, account) = ([7u8; 32], [8u8; 32], [9u8; 16]);
+    let now = 1_800_000_000_000u64.to_be_bytes();
+    let zero = 0u64.to_be_bytes();
+    let handle = ecpqai_session_new();
+    let base = directory.to_str().unwrap();
+    // The application names the file of its store. A relative path depends on the working
+    // directory, and `.` or `..` steps can leave the directory it meant: both are refused
+    // before anything is opened or created.
+    for path in ["relative.db".to_string(), format!("{base}/inner/../escaped.db"), format!("{base}/./dot.db"), format!("{base}/"), String::new(), format!("{base}/nul\0.db")] {
+        assert_eq!(call(handle, op::CREATE, &[path.as_bytes(), &key, &zero, &secret, &account, &now, &zero, &[0; 64]]).err(), Some(1), "{path:?}");
+        assert_eq!(call(handle, op::OPEN, &[path.as_bytes(), &key, &zero, &secret, &account, &[0; 16]]).err(), Some(1), "{path:?}");
+        assert_eq!(call(handle, op::JOIN, &[path.as_bytes(), &key, &zero, &secret, &account, &now]).err(), Some(1), "{path:?}");
+    }
+    assert!(!directory.join("escaped.db").exists() && !std::path::Path::new("relative.db").exists());
+    // An absolute path to a file is fine.
+    let good = format!("{base}/inner/store.db");
+    call(handle, op::CREATE, &[good.as_bytes(), &key, &zero, &secret, &account, &now, &zero, &[0; 64]]).unwrap();
+    unsafe { ecpqai_session_free(handle) };
+    let _ = std::fs::remove_dir_all(&directory);
+}
