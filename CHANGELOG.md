@@ -88,6 +88,10 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
   1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
 - Update the native test-only dependency `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650);
   it parses the shared test vectors and is not part of the shipped framework.
+- Update the bundled `@noble/ciphers`, `@noble/curves` and `@noble/hashes` to 2.4.0 and
+  `@noble/post-quantum` to 0.7.1. Upstream hardening: ECDH and ECDSA reject the identity point,
+  DER signature sizes are bounded before parsing, options and arguments are snapshotted against
+  later mutation, and secrets are zeroized more thoroughly. Their licenses are unchanged.
 - Add `verifySecureStateStoreConformance` and `verifyDeviceKeyStoreConformance`, shipped checks
   that hosts run against production adapters on device (atomic replacement, per-account
   serialization, lock release, ownership of every private key buffer, reservation before
