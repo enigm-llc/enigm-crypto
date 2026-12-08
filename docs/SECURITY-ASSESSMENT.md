@@ -56,6 +56,7 @@ audit either.
 | --- | --- | --- |
 | Wiping a predecessor session state zeroed secrets still referenced by its successor | Each transition returns a state that owns every retained buffer; a regression test wipes predecessors across sends, replies and skipped keys, and a reproduction showed zeroed successor keys on the previous code | Callers must still wipe each predecessor exactly once |
 | Current transparency state could reactivate a revoked account/device binding when the same key was activated again | State nodes and proof paths commit to the exact event payload (v3 transcript); the verifier requires the membership event to match the proven activation; an independently computed known-answer vector is tested | Proof producers must emit v3 roots and proofs before clients adopt `1.0.1` |
+| npm staging rebuilt the package from the tag instead of publishing the protected, attested release artifact | `publish.yml` downloads the release tarball, requires `release.yml` SLSA provenance for the tag and commit, requires the SBOM to equal the SBOM `release.yml` attested, and stages that exact file; a test pins these steps | Maintainers still review the staged package before approval |
 | Default attachment limit and full-string decoding allowed high memory use on mobile | 8 MiB default, explicit limit up to 128 MiB, streaming UTF-8 base64 decoding (differentially tested against the previous decoder) | Hosts must bound downloaded files before decryption |
 
 ## Review areas

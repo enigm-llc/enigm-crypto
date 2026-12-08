@@ -34,6 +34,10 @@ bytes are unchanged.
   account/device binding. A known-answer vector for the v3 node, computed independently, is tested.
 - Lower the default attachment limit to 8 MiB and decode legacy UTF-8 base64 attachments without
   whole-payload string copies; a differential test over 400,000 inputs matched the previous decoder.
+- npm staging (`publish.yml`) no longer rebuilds the package: it downloads the GitHub release
+  tarball, checks `SHA256SUMS`, requires SLSA provenance from `release.yml` for the requested tag
+  and commit, and requires the SBOM to equal the SBOM `release.yml` attested before handing that
+  exact tarball to npm trusted publishing.
 - Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620, AVX-512 backend on x86_64; the shipped
   iOS aarch64 framework did not use that backend). `cargo audit` now gates CI and releases, and the
   iOS build runs cargo with an allowlisted environment (no RUSTFLAGS, RUSTC_WRAPPER or CARGO_*
