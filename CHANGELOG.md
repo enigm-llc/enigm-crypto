@@ -31,8 +31,6 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
   session of a different recipient. Packets addressed to another account are rejected; messages
   from device-only sessions stay readable only with an authenticated sender, and peers
   re-establish a session with a prekey once.
-  can no longer substitute a recipient identity when the host skips verification. The sender's own
-  device target must belong to the sending account.
 - Store witnessed identity trust inside the transparency checkpoint record, written once with the
   checkpoint it was established under. Checkpoint and trust were two writes, so an interruption
   could leave trust without its checkpoint (or the reverse); a trust record without a checkpoint
