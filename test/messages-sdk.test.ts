@@ -816,11 +816,13 @@ test("new sessions require fresh witness quorum even for previously trusted iden
   await assert.rejects(encryptTo(f, target, quorumless), /WITNESS_QUORUM_UNAVAILABLE/);
 });
 
-test("established sessions do not need a new proof and the local device must belong to the sender", async () => {
+test("established sessions do not need a new proof; another account's same-named device is a new recipient", async () => {
   const f = setup();
   await encryptTo(f, await newSessionTarget(f));
   await encryptTo(f, { userId: "bob", deviceId: "bob-device" });
-  await assert.rejects(encryptTo(f, { userId: "mallory", deviceId: "alice-device" }), /must belong to the sending account/);
+  // "alice-device" of another account is not the sender's own device: it needs its own
+  // prekey and transparency-verified session instead of self delivery.
+  await assert.rejects(encryptTo(f, { userId: "mallory", deviceId: "alice-device" }), /prekey is required to initialize/);
 });
 
 test("recipient fields changed during transparency verification cannot redirect the session", async () => {
@@ -872,4 +874,79 @@ test("recipient fields changed during transparency verification cannot redirect 
     expectedSenderUserId: "alice", encrypted,
   });
   assert.equal(new TextDecoder().decode(opened), "transparency gate");
+});
+
+const collidingRecipient = async (f: ReturnType<typeof setup>) => {
+  // Carol's account has a device with the same identifier as Bob's.
+  const carol = generateIdentity((length) => new Uint8Array(length).fill(6));
+  const fixture = buildProof(1, 7, { accountId: "carol", deviceId: "bob-device", identityKey: carol.keyId });
+  const witness = witnessed(fixture);
+  const verifier = createEnigmTransparencyVerifier({
+    store: memory(),
+    logPublicKey: f.transparency.logPublicKey,
+    origin: "keys.localhost/v1",
+    witnesses: [witness],
+    quorum: 1,
+    now: () => WITNESS_NOW_MS,
+    fetchConsistencyProof: async () => { throw new Error("unexpected consistency fetch"); },
+  });
+  const sealedTo: unknown[] = [];
+  const device = {
+    ...f.device,
+    sealSession: (...args: Parameters<typeof f.device.sealSession>) => {
+      sealedTo.push(args[6]);
+      return f.device.sealSession(...args);
+    },
+  };
+  const client = createEnigmMessageClient({
+    device, sessions: f.sessions, randomSource: random,
+    logPublicKey: f.transparency.logPublicKey, transparency: verifier,
+  });
+  const target = {
+    userId: "carol",
+    deviceId: "bob-device",
+    encodedIdentity: encodeBase64(encodePublicIdentity(publicIdentity(carol))),
+    encodedBundle: encodeBase64(
+      encodePublicKemBundle(publicKemBundle(generateKemBundle(carol, Date.now() + 600000, random)))
+    ),
+    identityKeyId: encodeBase64(carol.keyId),
+    transparencyProof: fixture.proof,
+  };
+  return { carol, client, target, sealedTo };
+};
+
+test("a device of another account with the same identifier gets its own session", async () => {
+  const f = setup();
+  await encryptTo(f, await newSessionTarget(f));
+  const { carol, client, target, sealedTo } = await collidingRecipient(f);
+  const toCarol = await encryptTo(f, target, client);
+  const packet = toCarol.keyPackets[0]!;
+  // A new, transparency-verified session sealed to Carol: Bob's session is not reused.
+  assert.ok(packet.bootstrapEnvelope, "Carol's packet must bootstrap a new session");
+  assert.deepEqual(sealedTo, [encodeBase64(carol.keyId)]);
+  // Bob cannot read Carol's message with his session, as addressed or relabeled to him.
+  const bobReads = (encrypted: typeof toCarol) => f.client.decryptMessage({
+    accountId: "bob", conversationId: "c", messageId: "kt", currentDeviceId: "bob-device",
+    expectedSenderUserId: "alice", encrypted,
+  });
+  await assert.rejects(bobReads(toCarol), /not an encrypted message recipient/);
+  const relabeled = structuredClone(toCarol);
+  relabeled.keyPackets[0]!.recipientUserId = "bob";
+  await assert.rejects(bobReads(relabeled), /Invalid EnigmV2 message session attribution/);
+});
+
+test("an established session cannot be reused for a different recipient identity", async () => {
+  const f = setup();
+  await encryptTo(f, await newSessionTarget(f));
+  const other = generateIdentity((length) => new Uint8Array(length).fill(6));
+  await assert.rejects(
+    encryptTo(f, { userId: "bob", deviceId: "bob-device", identityKeyId: encodeBase64(other.keyId) }),
+    /recipient attribution mismatch/
+  );
+  await encryptTo(f, { userId: "bob", deviceId: "bob-device", identityKeyId: encodeBase64(f.bob.keyId) });
+  // needsMessageSession is scoped by recipient account and is conservative without one.
+  assert.equal(await f.client.needsMessageSession("alice", "c", "alice-device", "bob-device", "bob"), false);
+  assert.equal(await f.client.needsMessageSession("alice", "c", "alice-device", "bob-device", "carol"), true);
+  assert.equal(await f.client.needsMessageSession("alice", "c", "alice-device", "bob-device"), true);
+  assert.equal(await f.client.needsMessageSession("alice", "c", "alice-device", "alice-device", "alice"), false);
 });

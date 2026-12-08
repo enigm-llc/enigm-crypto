@@ -89,6 +89,7 @@ type StoredMessagingCryptoEnigmV2 = {
   recoveryKey: string;
   recoveryKeyInitialized: boolean;
   sessions: Record<string, EncodedSession>;
+  sessionRecipients?: Record<string, EnigmSessionSender>;
   sessionSenders?: Record<string, EnigmSessionSender>;
   pendingPrekeyUses?: Record<string, PendingPrekeyUseEnigmV2>;
   completedPrekeyClaims?: Record<string, string>;
@@ -125,6 +126,7 @@ export type MessagingEncryptTargetEnigmV2 = {
   context: Uint8Array;
   recoveryContext: Uint8Array;
   rootKey?: Uint8Array;
+  recipient?: {accountId: string; deviceId: string; identityKeyId?: string};
 };
 
 export type MessagingEncryptResultEnigmV2 = {
@@ -268,10 +270,11 @@ const decodeGroup = (state: EncodedGroup): GroupEpochState => ({
 });
 
 const validateStoredSenders = (state: StoredMessagingCryptoEnigmV2): void => {
-  if (state.sessionSenders !== undefined) {
-    if (!state.sessionSenders || typeof state.sessionSenders !== 'object' || Array.isArray(state.sessionSenders) || Object.keys(state.sessionSenders).length > MAX_SESSIONS)
+  for (const attributions of [state.sessionSenders, state.sessionRecipients]) {
+    if (attributions === undefined) continue;
+    if (!attributions || typeof attributions !== 'object' || Array.isArray(attributions) || Object.keys(attributions).length > MAX_SESSIONS)
       throw new Error('Invalid EnigmV2 session sender attribution storage.');
-    for (const [key, sender] of Object.entries(state.sessionSenders)) {
+    for (const [key, sender] of Object.entries(attributions)) {
       if (!Object.hasOwn(state.sessions, key)) throw new Error('Orphaned EnigmV2 session sender attribution.');
       validateSender(sender);
     }
@@ -611,6 +614,20 @@ class MessagingCryptoManagerEnigmV2 {
           const key = keys[index]!;
           const encoded = stored.sessions[key];
           const initialized = !encoded;
+          if (target.recipient) {
+            const {accountId, deviceId, identityKeyId} = target.recipient;
+            if (initialized && identityKeyId) {
+              const recipient = {accountId, deviceId, identityKeyId};
+              validateSender(recipient);
+              stored.sessionRecipients ??= {};
+              stored.sessionRecipients[key] = recipient;
+            } else {
+              const recipient = stored.sessionRecipients?.[key];
+              if (!recipient || recipient.accountId !== accountId || recipient.deviceId !== deviceId ||
+                  (identityKeyId !== undefined && identityKeyId !== recipient.identityKeyId))
+                throw new Error("EnigmV2 session recipient attribution mismatch.");
+            }
+          }
           if (initialized && !target.rootKey) {
             throw new Error("EnigmV2 session bootstrap key is unavailable.");
           }
@@ -854,10 +871,15 @@ class MessagingCryptoManagerEnigmV2 {
         transferred.completedPrekeyClaims ?? {},
         'completed one-time key claim'
       );
-      for (const [key, sender] of Object.entries(current.sessionSenders ?? {})) {
-        const other = transferred.sessionSenders?.[key];
-        if (other && (sender.accountId !== other.accountId || sender.deviceId !== other.deviceId || sender.identityKeyId !== other.identityKeyId))
-          throw new Error('Conflicting EnigmV2 session sender attribution during device transfer.');
+      for (const field of ["sessionRecipients", "sessionSenders"] as const) {
+        for (const [key, identity] of Object.entries(current[field] ?? {})) {
+          const other = transferred[field]?.[key];
+          if (other && (identity.accountId !== other.accountId || identity.deviceId !== other.deviceId ||
+              identity.identityKeyId !== other.identityKeyId)) {
+            const role = field === "sessionRecipients" ? "recipient" : "sender";
+            throw new Error(`Conflicting EnigmV2 session ${role} attribution during device transfer.`);
+          }
+        }
       }
       const merged: StoredMessagingCryptoEnigmV2 = {
         version: STORAGE_VERSION,
@@ -867,6 +889,7 @@ class MessagingCryptoManagerEnigmV2 {
         recoveryKeyInitialized:
           current.recoveryKeyInitialized || transferred.recoveryKeyInitialized,
         sessions: { ...transferred.sessions, ...current.sessions },
+        sessionRecipients: { ...transferred.sessionRecipients, ...current.sessionRecipients },
         sessionSenders: { ...transferred.sessionSenders, ...current.sessionSenders },
         completedPrekeyClaims: {
           ...transferred.completedPrekeyClaims,
