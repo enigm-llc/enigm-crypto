@@ -14,6 +14,27 @@ producers must regenerate them and include `eventPayloadCommitment` and each
 that need larger files pass `maximumPlaintextBytes` explicitly (up to 128 MiB). Message key packets
 now carry account-scoped `a1-` session ids, which earlier clients cannot read: deploy readers first.
 
+- Add EC-PQAI, the post-quantum messaging protocol (`docs/EC-PQAI.md`): a Rust core with an
+  encrypted device store, sessions set up with X25519, ML-KEM-1024 and FrodoKEM and stepped with
+  X25519 and ML-KEM-1024, ML-DSA-87 and Ed25519 identities, device lists checked against a key
+  transparency log with witness quorum, history keys and capsules, attachments in chunks, one-shot
+  envelopes and device linking. It ships as a JSI binding for iOS and Android, a WebAssembly
+  verifier, and the `@enigm/crypto/messaging` client, driver and service API (`docs/MESSAGING-API.md`).
+  Before its first release the protocol was reviewed end to end; each finding has a test that
+  failed on the earlier code (`docs/SECURITY-ASSESSMENT.md`):
+  - Packets kept waiting are limited per sender device (4 sessions of 64 packets up to 64 KiB, 7
+    days), so a sender can no longer fill the store with packets for sessions it invents.
+  - Nothing is kept or processed from a device that is ignored after a failed setup signature, or
+    that was removed from its account.
+  - A message or detached packet whose setup cannot be checked yet, or that needs a step not yet
+    received, is kept and processed later instead of being acknowledged and lost; the core lists
+    the sessions it keeps packets for (`waitingSessions`) so that the driver retries them after a
+    restart, and `retryDetached` processes kept detached packets.
+  - The EC-PQAI JSI binding refuses non-finite, fractional and out-of-range view bounds and
+    operation numbers (the defect fixed in the primitive engine's bridge), and runs in Hermes
+    under sanitizers in CI and release gates.
+  - A short session identifier is an input error instead of a panic.
+
 - Harden the iOS JSI bridge: reject non-finite, fractional, negative and out-of-range
   `byteOffset`/`byteLength` values (NaN previously bypassed the bounds check) and read every
   argument before taking any native pointer, so JavaScript getters cannot detach or shrink a
