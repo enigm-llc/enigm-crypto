@@ -302,6 +302,10 @@ export class MessagingDriver {
   private async finishRemoval(id: string, rotationRecord = ''): Promise<void> {
     if (!rotationRecord) {
       await this.publishRemoval(id);
+      // Rotate from the epoch the service holds. A rotation another device made in between is
+      // confirmed first (its key arrives on a session); rotating before that would replace the
+      // key it is waiting for. Until it can be confirmed, the removal waits.
+      await this.confirmHistory();
       const rotation = await this.client.rotateHistory();
       await this.host.saveGeneration(rotation.generation);
       rotationRecord = encodeBase64(frame([
@@ -318,8 +322,13 @@ export class MessagingDriver {
       await this.api.rotateHistory(history.epoch, check, link);
       history = await this.api.history();
     }
-    if (history.epoch !== newEpoch || !history.check || hex(history.check) !== hex(check))
+    if (history.epoch !== newEpoch || !history.check || hex(history.check) !== hex(check)) {
+      // Another device rotated first, so this rotation can never be published. Keep the removal
+      // and drop the rotation: the next run rotates again on top of the service's epoch, so a
+      // device removed before the other rotation cannot follow the history past this one.
+      if (history.epoch >= newEpoch) await this.host.save('removing-device', id);
       throw new Error('Pending removal rotation differs from service history.');
+    }
     const packets = encodedPackets.map(item => {
       const [accountId, deviceId, packet] = unframe(item);
       if (!accountId || !deviceId || !packet) throw new Error('Incomplete removal packet.');
