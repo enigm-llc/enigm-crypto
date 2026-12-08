@@ -1,4 +1,4 @@
-@noble/ciphers 2.3.0
+@noble/ciphers 2.4.0
 ========================================================================
 The MIT License (MIT)
 
@@ -23,7 +23,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-@noble/curves 2.3.0
+@noble/curves 2.4.0
 ========================================================================
 The MIT License (MIT)
 
@@ -47,7 +47,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-@noble/hashes 2.3.0
+@noble/hashes 2.4.0
 ========================================================================
 The MIT License (MIT)
 
@@ -71,7 +71,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-@noble/post-quantum 0.7.0
+@noble/post-quantum 0.7.1
 ========================================================================
 The MIT License (MIT)
 
