@@ -26,6 +26,8 @@ proof. Integrators upgrading from `1.0.0` must pass `transparency` to `createEni
   iOS build runs cargo with an allowlisted environment (no RUSTFLAGS, RUSTC_WRAPPER or CARGO_*
   variables) and refuses to build when a Cargo config file exists in CARGO_HOME, next to the crate
   or in any ancestor directory; `scripts/test-native-build-isolation.sh` proves each case.
+- Update the native test-only dependency `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650);
+  it parses the shared test vectors and is not part of the shipped framework.
 - Add `verifySecureStateStoreConformance` and `verifyDeviceKeyStoreConformance`, shipped checks
   that hosts run against production adapters on device (atomic replacement, per-account
   serialization, lock release, ownership of every private key buffer, reservation before
