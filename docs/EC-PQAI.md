@@ -1760,8 +1760,23 @@ An implementation is tested against:
   its Nonce-Reuse Misuse-Resistance. CRYPTO 2015
 - Nikitin et al. Reducing Metadata Leakage from Encrypted Files and
   Communication with PURBs. PETS 2019
+<!-- public-citations -->
 - Cryptography Incident Review Group. Initial Assessment of Anthropic's
   Findings on Lattice Cryptography. November 2026
+- Anthropic. Galactic quasi-polynomial quantum algorithms for integral and
+  module lattices. November 2026.
+  https://github.com/anthropics/formal-math/blob/main/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf
+- Anthropic. Approximate search SVP reduces to SIS and SIVP and, quantumly,
+  to LWE and GapSVP. November 2026.
+  https://github.com/anthropics/formal-math/blob/main/lattices/papers/02-search-svp-to-sis-and-lwe.pdf
+- Anthropic. A converse of the dual attack, and a quantum equivalence of SIVP
+  and LWE at small noise rates. November 2026.
+  https://github.com/anthropics/formal-math/blob/main/lattices/papers/03-converse-of-the-dual-attack.pdf
+- Anthropic. Public-key encryption from GapSVP within Õ(n), classically: an
+  adaptive reduction to decision LWE in dimension kn with exponential modulus.
+  November 2026.
+  https://github.com/anthropics/formal-math/blob/main/lattices/papers/04-pke-from-gapsvp-classical.pdf
+<!-- /public-citations -->
 
 ## Appendix A. One-shot envelopes
 
