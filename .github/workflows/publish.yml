@@ -45,6 +45,7 @@ jobs:
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
           cd release
           test -f SHA256SUMS
           test -f enigm-crypto.cdx.json
@@ -58,6 +59,24 @@ jobs:
             --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
             --source-ref "refs/tags/$RELEASE_TAG" \
             --source-digest "$RELEASE_SHA"
+          # Release assets are editable after release.yml finishes, and SHA256SUMS only compares the
+          # release with itself. The SBOM must equal the CycloneDX predicate that release.yml
+          # attested for this tarball; every such attestation must match.
+          gh attestation verify "$1" \
+            --repo "$GH_REPO" \
+            --predicate-type "https://cyclonedx.org/bom" \
+            --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$RELEASE_TAG" \
+            --source-digest "$RELEASE_SHA" \
+            --format json > "$RUNNER_TEMP/sbom-attestations.json"
+          jq -S . enigm-crypto.cdx.json > "$RUNNER_TEMP/sbom.json"
+          count="$(jq 'length' "$RUNNER_TEMP/sbom-attestations.json")"
+          test "$count" -ge 1
+          for index in $(seq 0 $((count - 1))); do
+            jq -S ".[$index].verificationResult.statement.predicate" "$RUNNER_TEMP/sbom-attestations.json" \
+              | cmp -s - "$RUNNER_TEMP/sbom.json" \
+              || { echo "SBOM does not match the release.yml attestation." >&2; exit 1; }
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: npm-release

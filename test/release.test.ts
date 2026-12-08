@@ -41,6 +41,8 @@ test('npm staging consumes the protected release tarball without rebuilding it',
  assert.match(workflow,/gh release download "\$RELEASE_TAG" --repo "\$GH_REPO" --dir release/u);
  assert.match(workflow,/sha256sum --check --strict SHA256SUMS/u);
  assert.match(workflow,/gh attestation verify "\$1"[\s\S]*--predicate-type "https:\/\/slsa\.dev\/provenance\/v1"[\s\S]*--signer-workflow "\$GH_REPO\/\.github\/workflows\/release\.yml"[\s\S]*--source-ref "refs\/tags\/\$RELEASE_TAG"[\s\S]*--source-digest "\$RELEASE_SHA"/u);
+ assert.match(workflow,/gh attestation verify "\$1"[\s\S]*--predicate-type "https:\/\/cyclonedx\.org\/bom"[\s\S]*--signer-workflow "\$GH_REPO\/\.github\/workflows\/release\.yml"[\s\S]*--source-ref "refs\/tags\/\$RELEASE_TAG"[\s\S]*--source-digest "\$RELEASE_SHA"[\s\S]*--format json/u);
+ assert.match(workflow,/jq -S \. enigm-crypto\.cdx\.json[\s\S]*test "\$count" -ge 1[\s\S]*verificationResult\.statement\.predicate[\s\S]*cmp -s - /u);
  assert.doesNotMatch(workflow,/actions\/checkout|npm pack|build-ios-native/u);
  assert.equal(workflow.match(/name: npm-release/gu)?.length,2);
  assert.match(workflow,/set -- \.\/\*\.tgz[\s\S]*test -f "\$1"[\s\S]*npm stage publish "\$1"/u);

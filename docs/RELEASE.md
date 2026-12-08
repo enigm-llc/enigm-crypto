@@ -19,8 +19,8 @@ The repository prepares two processes:
 - `release.yml` validates a version-matching tag on main, verifies/builds the package, attests the
   tarball and SBOM, and creates a GitHub release with those artifacts.
 - `publish.yml` is manually dispatched for a reviewed version-matching tag on main. It downloads
-  the protected GitHub release assets without rebuilding them, verifies their recorded checksums
-  and the tarball's `release.yml` provenance, then submits that exact tarball through npm trusted
+  the protected GitHub release assets without rebuilding them, verifies their recorded checksums,
+  the tarball's `release.yml` provenance and that the SBOM equals the SBOM `release.yml` attested, then submits that exact tarball through npm trusted
   publishing to the staging area. It does not directly make the candidate version public.
 
 No workflow is run merely by editing this document. Do not dispatch staging, create a tag,
