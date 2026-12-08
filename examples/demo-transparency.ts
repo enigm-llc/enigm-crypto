@@ -46,7 +46,8 @@ export const createDemoTransparencyAuthority = (randomSource: (length: number) =
       identityKeyId: identityCommitment, action: 'ACTIVATE' as const, occurredAt: Date.now(),
     };
     const empty = emptyKeyTransparencyStateHash();
-    const stateRoot = keyTransparencyStateNodeHash(identityCommitment, 'ACTIVATE', empty, empty);
+    const eventHash = keyTransparencyEventHash(event);
+    const stateRoot = keyTransparencyStateNodeHash(identityCommitment, eventHash, 'ACTIVATE', empty, empty);
     const entry = keyTransparencyLogEntry(event, stateRoot);
     const rootHash = rfc6962Root([entry]);
     const checkpoint = { origin, size: 1, rootHash };
@@ -59,7 +60,7 @@ export const createDemoTransparencyAuthority = (randomSource: (length: number) =
     const witnessLine = `— ${witnessName} ${encodeBase64(concat(witnessKeyId, encodeC2spWitnessTimestamp(timestamp), cosignature))}\n`;
     const log = {
       sequence: 1, leafIndex: 0, eventCommitment: encodeBase64(entry),
-      eventPayloadCommitment: encodeBase64(keyTransparencyEventHash(event)), stateRoot: encodeBase64(stateRoot),
+      eventPayloadCommitment: encodeBase64(eventHash), stateRoot: encodeBase64(stateRoot),
       treeSize: 1, rootHash: encodeBase64(rootHash), inclusionProof: rfc6962InclusionProof([entry], 0).map(encodeBase64),
       signedCheckpoint, witnessCosignatures: [witnessLine],
     };
@@ -74,7 +75,8 @@ export const createDemoTransparencyAuthority = (randomSource: (length: number) =
       },
       stateAnchor: log,
       stateMembership: {
-        identityKeyCommitment: encodeBase64(identityCommitment), action: 'ACTIVATE',
+        identityKeyCommitment: encodeBase64(identityCommitment), eventPayloadCommitment: encodeBase64(eventHash),
+        action: 'ACTIVATE',
         leftHash: encodeBase64(empty), rightHash: encodeBase64(empty), path: [],
       },
     };

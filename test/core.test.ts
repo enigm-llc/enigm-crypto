@@ -232,6 +232,13 @@ test("key transparency state proofs bind current activation state to a log entry
     Buffer.from(empty).toString("base64"),
     "3qO/NC5H5yNmSljrmFOgbIfUMRdbFHaztSrXtJww/1g=",
   );
+  // v3 state-node known answer, computed independently of this library as
+  // SHA-256(frame("enigm-key-transparency-state-node-v3", key, eventHash, 0x01, empty, empty)),
+  // where frame prefixes each part with its u32 big-endian length.
+  assert.equal(
+    Buffer.from(vectorRoot).toString("base64"),
+    "eLOZUJY3qq+5cTGuw9IwHzYvPq0F6PZwWtB6CtOqLJY=",
+  );
   const conflictingActive = keyTransparencyStateNodeHash(
     secondKey,
     firstEventHash,

@@ -48,6 +48,16 @@ several integration dependencies. Like the first review, it is not an independen
 | Private release markers were reconstructable from the public repository | Moved to a repository secret required by release workflows | Historical public references are outside the package and must be reviewed separately |
 | Status documents described an earlier candidate | Updated for `1.0.0` (GitHub release only, unsupported) and `1.0.1` | No certification or independent review is claimed |
 
+A further automated security review of `83c32ab` reported the following findings; their patches were
+integrated into the `1.0.1` candidate with regression tests. It is not an independent cryptographic
+audit either.
+
+| Finding | Disposition in 1.0.1 | Remaining boundary |
+| --- | --- | --- |
+| Wiping a predecessor session state zeroed secrets still referenced by its successor | Each transition returns a state that owns every retained buffer; a regression test wipes predecessors across sends, replies and skipped keys, and a reproduction showed zeroed successor keys on the previous code | Callers must still wipe each predecessor exactly once |
+| Current transparency state could reactivate a revoked account/device binding when the same key was activated again | State nodes and proof paths commit to the exact event payload (v3 transcript); the verifier requires the membership event to match the proven activation; an independently computed known-answer vector is tested | Proof producers must emit v3 roots and proofs before clients adopt `1.0.1` |
+| Default attachment limit and full-string decoding allowed high memory use on mobile | 8 MiB default, explicit limit up to 128 MiB, streaming UTF-8 base64 decoding (differentially tested against the previous decoder) | Hosts must bound downloaded files before decryption |
+
 ## Review areas
 
 - Hybrid identities, signed prekeys, conventional and sender-sealed envelopes, version/suite/context binding.
