@@ -150,7 +150,7 @@
     "@noble/post-quantum": "0.7.1"
   },
   "devDependencies": {
-    "@types/node": "22.19.11",
+    "@types/node": "22.20.7",
     "esbuild": "0.28.2",
     "tsx": "4.23.15",
     "typescript": "5.9.3"
