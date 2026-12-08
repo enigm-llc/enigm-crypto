@@ -1,0 +1,51 @@
+[package]
+name = "ecpqai-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "Apache-2.0"
+description = "EC-PQAI version 1 core."
+
+[features]
+default = ["messaging"]
+# Key establishment: FrodoKEM, session setup, packets, one-shot envelopes. Builds for
+# WebAssembly with Clang.
+frodo = []
+# Sessions with their store, the device and the client. Without `frodo` and `messaging` the
+# crate only verifies: signatures, device lists, policies, checkpoints and proofs.
+messaging = ["frodo", "dep:rusqlite", "dep:getrandom"]
+
+[lib]
+# staticlib and cdylib for the applications, rlib for the tests.
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+sha2 = { version = "=0.11.1", default-features = false }
+hmac = { version = "=0.13.0", default-features = false }
+aes = { version = "=0.9.1", default-features = false, features = ["zeroize"] }
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
+subtle = { version = "=2.6.1", default-features = false }
+ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] }
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
+enigm-crypto-native = { path = "../native" }
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"], optional = true }
+slh-dsa = { version = "=0.2.0-rc.5", default-features = false, features = ["alloc"] }
+# slh-dsa needs these features of its own dependencies and does not ask for them.
+pkcs8 = { version = "0.11", default-features = false, features = ["alloc"] }
+der = { version = "0.8", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = { version = "=0.4.3", default-features = false, optional = true }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+serde_json = "=1.0.157"
+aes = { version = "=0.9.1", default-features = false }
+zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

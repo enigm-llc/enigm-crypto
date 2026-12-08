@@ -22,6 +22,7 @@ const entryPoints = {
   "protocols/index": "src/protocols/index.ts",
   "codecs/index": "src/codecs/index.ts",
   "sdk/index": "src/sdk/index.ts",
+  "messaging/index": "src/messaging/index.ts",
 };
 // Normalize only proven no-ops in generated bundles. Keep the maintained source
 // and third-party dependency bytes unchanged. Source tests retain the engine hook.

@@ -14,6 +14,29 @@ producers must regenerate them and include `eventPayloadCommitment` and each
 that need larger files pass `maximumPlaintextBytes` explicitly (up to 128 MiB). Message key packets
 now carry account-scoped `a1-` session ids, which earlier clients cannot read: deploy readers first.
 
+- Add EC-PQAI, the post-quantum messaging protocol (`docs/EC-PQAI.md`): a Rust core with an
+  encrypted device store, sessions set up with X25519, ML-KEM-1024 and FrodoKEM and stepped with
+  X25519 and ML-KEM-1024, ML-DSA-87 and Ed25519 identities, device lists checked against a key
+  transparency log with witness quorum, history keys and capsules, attachments in chunks, one-shot
+  envelopes and device linking. It ships as a JSI binding for iOS and Android, a WebAssembly
+  verifier, and the `@enigm/crypto/messaging` client, driver and service API (`docs/MESSAGING-API.md`).
+  Before its first release the protocol was reviewed end to end; each finding has a test that
+  failed on the earlier code (`docs/SECURITY-ASSESSMENT.md`):
+  - Packets kept waiting are limited per sender device (4 sessions of 64 packets up to 64 KiB, 7
+    days), so a sender can no longer fill the store with packets for sessions it invents.
+  - Nothing is kept or processed from a device that is ignored after a failed setup signature, or
+    that was removed from its account.
+  - A message, deleted message or detached packet whose setup cannot be checked yet, or that
+    needs a step not yet received, is kept and processed later instead of being acknowledged and
+    lost, and keeps the time it arrived so that it still expires after 7 days; the core lists
+    the sessions it keeps packets for (`waitingSessions`) so that the driver retries them after a
+    restart, and `retryDetached` processes kept detached packets.
+  - The EC-PQAI JSI binding refuses non-finite, fractional and out-of-range view bounds and
+    operation numbers (the defect fixed in the primitive engine's bridge), and runs in Hermes
+    under sanitizers in CI and release gates.
+  - A short session identifier is an input error instead of a panic.
+  - The store path must be absolute, name a file and have no `.` or `..` step.
+
 - Harden the iOS JSI bridge: reject non-finite, fractional, negative and out-of-range
   `byteOffset`/`byteLength` values (NaN previously bypassed the bounds check) and read every
   argument before taking any native pointer, so JavaScript getters cannot detach or shrink a
@@ -49,10 +72,20 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
   and commit, and requires the SBOM to equal the SBOM `release.yml` attested before handing that
   exact tarball to npm trusted publishing.
 - Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620, AVX-512 backend on x86_64; the shipped
-  iOS aarch64 framework did not use that backend). `cargo audit` now gates CI and releases, and the
-  iOS build runs cargo with an allowlisted environment (no RUSTFLAGS, RUSTC_WRAPPER or CARGO_*
-  variables) and refuses to build when a Cargo config file exists in CARGO_HOME, next to the crate
-  or in any ancestor directory; `scripts/test-native-build-isolation.sh` proves each case.
+  iOS aarch64 framework did not use that backend). `cargo audit` now gates CI and releases, and
+  every build of a shipped binary (both iOS frameworks, the WebAssembly core and the Android
+  libraries) runs cargo with an allowlisted environment (no RUSTFLAGS, RUSTC_WRAPPER or CARGO_*
+  variables beyond the compilers and link flags the build script sets itself) and refuses to build
+  when a Cargo config file exists in CARGO_HOME, next to the crate or in any ancestor directory;
+  `scripts/test-native-build-isolation.sh` proves each case.
+- Build every native binary the package declares in the release workflow and refuse to publish a
+  tarball without one: both iOS frameworks, the WebAssembly core and the Android libraries for four
+  ABIs (pinned NDK 27.1.12297006). Previously only the native engine's framework was built, and the
+  package shipped `scripts/build-android-core.sh` and a C++ test harness. `cargo audit` also gates
+  `core/Cargo.lock`.
+- Update the SQLite bundled in the EC-PQAI core's device store: `rusqlite` 0.41.1 with
+  `libsqlite3-sys` 0.39.1 (RUSTSEC-2026-0459, CVE-2026-119375), and its test-only `serde_json` to
+  1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
 - Update the native test-only dependency `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650);
   it parses the shared test vectors and is not part of the shipped framework.
 - Add `verifySecureStateStoreConformance` and `verifyDeviceKeyStoreConformance`, shipped checks

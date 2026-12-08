@@ -14,13 +14,14 @@ Pod::Spec.new do |s|
   s.platforms    = { :ios => "15.1" }
   s.source       = { :git => package["repository"]["url"], :tag => "v#{s.version}" }
 
-  s.source_files = "ios/**/*.{h,mm}", "native/include/*.h"
+  s.source_files = "ios/**/*.{h,mm}", "cpp/*.{h,cpp}", "native/include/*.h", "core/include/*.h"
   s.public_header_files = []
   # Dynamic framework built from native/ (scripts/build-ios-native.sh): its Rust runtime is
   # private to it, so it never collides with another Rust static library in the host app.
-  s.vendored_frameworks = "ios/EnigmCryptoNative.xcframework"
+  # EcpqaiCore.xcframework is built from core/ (scripts/build-ios-core.sh) in the same way.
+  s.vendored_frameworks = "ios/EnigmCryptoNative.xcframework", "ios/EcpqaiCore.xcframework"
   s.pod_target_xcconfig = {
-    "HEADER_SEARCH_PATHS" => "\"$(PODS_TARGET_SRCROOT)/native/include\"",
+    "HEADER_SEARCH_PATHS" => "\"$(PODS_TARGET_SRCROOT)/native/include\" \"$(PODS_TARGET_SRCROOT)/core/include\" \"$(PODS_TARGET_SRCROOT)/cpp\"",
     "CLANG_CXX_LANGUAGE_STANDARD" => "c++20",
   }
 

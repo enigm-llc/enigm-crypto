@@ -13,6 +13,29 @@ but exposes participant/routing metadata; it is **not a server-blind anonymous m
 protocol**. Read [Security](SECURITY.md), [Privacy](docs/PRIVACY.md) and the
 [security assessment](docs/SECURITY-ASSESSMENT.md) before integration.
 
+## EC-PQAI
+
+The next protocol of the library is being built in this repository next to
+the current one. It is specified in [EC-PQAI](docs/EC-PQAI.md): sessions set
+up with X25519, ML-KEM-1024 and FrodoKEM-1344, identities that sign with
+Ed25519 and ML-DSA-87, device lists signed by devices, history under a key
+that only devices hold, and key transparency with witnesses.
+
+| Part | Where | State |
+| --- | --- | --- |
+| Core: sessions, messages, history, device lists, policy, transparency, encrypted store | `core/` (Rust) | Implemented and tested on Linux |
+| Reference for test vectors | `reference/` (Python) | Agrees with the core byte for byte |
+| TypeScript layer | `src/messaging` | Tested against the core |
+| Verifying part for browsers and Node | WebAssembly build of `core/` | Tested in Node |
+| iOS module | `ios/Ecpqai.mm`, `cpp/` | Built with Xcode 26; run in an app in the iOS simulator |
+| Android module | `android/`, `cpp/` | Built for four ABIs; run in an app on emulators |
+| Service side: log, checkpoints, witness answers, policy | `core/src/log.rs`, `LogOperator`, `PolicyAuthority` | Tested in Node through WebAssembly |
+| Client of a service, and the driver that runs the protocol for a device | `ServiceClient`, `MessagingDriver` | Tested against a service |
+| Root keys and policy from the command line | `tools/ceremony.mjs` | Tested |
+
+It has not been audited or run on physical phones, and nothing in the
+released package uses it yet. See [Messaging API](docs/MESSAGING-API.md).
+
 ## Installation
 
 After the first approved npm release is available:

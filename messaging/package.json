@@ -1,0 +1,8 @@
+{
+  "name": "@enigm/crypto-messaging-entry",
+  "private": true,
+  "description": "Entry point of @enigm/crypto/messaging for bundlers that do not read the exports map.",
+  "main": "../dist-cjs/messaging/index.js",
+  "module": "../dist/messaging/index.js",
+  "types": "../dist/messaging/index.d.ts"
+}

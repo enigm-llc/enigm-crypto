@@ -8,7 +8,8 @@ permissions: {}
 
 jobs:
   ios-native:
-    # Builds the iOS dynamic framework that ships in the tarball (macOS + Xcode required).
+    # Builds both iOS dynamic frameworks that ship in the tarball (macOS + Xcode required): the
+    # native engine (native/) and the EC-PQAI core (core/).
     permissions:
       contents: read
     runs-on: macos-15
@@ -29,22 +30,80 @@ jobs:
         run: npm run test:bridge
       - name: JSI bridge in Hermes (sanitized)
         run: bash scripts/test-jsi-bridge.sh
+      - name: EC-PQAI JSI binding in Hermes (sanitized)
+        run: bash scripts/test-jsi-binding.sh
       - name: Release gate - no known Rust advisories
         run: |
           cargo +1.99.0 install cargo-audit --version 0.23.0 --locked
           cargo +1.99.0 audit --file native/Cargo.lock
+          cargo +1.99.0 audit --file core/Cargo.lock
       - name: Native build ignores ambient Cargo configuration
         run: bash scripts/test-native-build-isolation.sh
       - run: bash scripts/build-ios-native.sh
+      - run: bash scripts/build-ios-core.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-native
           path: ios/EnigmCryptoNative.xcframework
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-core
+          path: ios/EcpqaiCore.xcframework
+          if-no-files-found: error
+          retention-days: 7
+
+  wasm-core:
+    # Builds the WebAssembly core (verification and one-shot envelopes) that ships in the tarball.
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get install -y --no-install-recommends clang
+      - run: rustup toolchain install 1.99.0 --profile minimal --target wasm32-unknown-unknown
+      - run: bash scripts/build-wasm-core.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wasm-core
+          path: wasm/ecpqai-verify.wasm
+          if-no-files-found: error
+          retention-days: 7
+
+  android-core:
+    # Builds the EC-PQAI core for the four Android ABIs that ship in the tarball, with the NDK
+    # version the module is checked against.
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NDK_VERSION: 27.1.12297006
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+      - name: Install the pinned NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - run: bash scripts/build-android-core.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-core
+          path: android/src/main/jniLibs
+          if-no-files-found: error
+          retention-days: 7
 
   build:
-    needs: ios-native
+    needs: [ios-native, wasm-core, android-core]
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -75,8 +134,18 @@ jobs:
         with:
           name: ios-native
           path: ios/EnigmCryptoNative.xcframework
-      - name: Require the iOS native framework in the tarball
-        run: test -f ios/EnigmCryptoNative.xcframework/Info.plist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ios-core
+          path: ios/EcpqaiCore.xcframework
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wasm-core
+          path: wasm
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-core
+          path: android/src/main/jniLibs
       - run: npm run test:runtime
       - run: npm run test:package
       - name: Public package checks
@@ -84,6 +153,7 @@ jobs:
         env:
           ENIGM_PRIVATE_MARKERS: ${{ secrets.ENIGM_PRIVATE_MARKERS }}
           ENIGM_REQUIRE_PRIVATE_MARKERS: '1'
+          ENIGM_REQUIRE_NATIVE_ARTIFACTS: '1'
       - run: npm run pack:verify
       - run: |
           mkdir release
