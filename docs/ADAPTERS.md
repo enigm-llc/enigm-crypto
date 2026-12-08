@@ -22,8 +22,11 @@ labels and import existing serialized state. Platform-specific migrations are ho
 Use encrypted platform storage with appropriate device/account access controls. Never log
 serialized state, recovery keys or private keys. Errors must reject, rather than report a
 successful write. A storage outage must not silently reset trust or sessions. Transparency
-writes span two records; incomplete writes fail closed and require explicit recovery by the host.
-Deleting trust is an explicit reset and removes prior rollback protection.
+stores each account's accepted checkpoint and its witnessed identity trust in one `checkpoint:`
+record, written in a single operation. Legacy `trust:` records are still read when the checkpoint
+carries no trust, and are migrated into the checkpoint and removed on reset; a `trust:` record
+without a checkpoint grants nothing. Deleting trust is an explicit reset and removes prior rollback
+protection.
 
 ## DeviceKeyStore
 
