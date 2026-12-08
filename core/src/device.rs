@@ -456,6 +456,12 @@ impl Device {
     /// Opens the packet of a message (section 8.3, steps 2 and 3). `Error::Waiting` means
     /// the packet has been kept and will be tried again by `retry`.
     pub fn receive(&mut self, delivery: &Delivery, keys: &dyn PrivateKeys, now: u64) -> Result<Incoming> {
+        self.receive_at(delivery, keys, now, now)
+    }
+
+    /// `arrived` is when the packet first reached this device: a packet tried again keeps
+    /// its age, so that it expires when it would have.
+    fn receive_at(&mut self, delivery: &Delivery, keys: &dyn PrivateKeys, now: u64, arrived: u64) -> Result<Incoming> {
         let name = message_name(delivery.conversation_id, delivery.message_id, delivery.from);
         if let Some(record) = self.store.get(MESSAGE, &name)? {
             let stored = Stored::decode(&record)?;
@@ -468,11 +474,11 @@ impl Device {
         let packet = Packet::decode(delivery.packet)?;
         let session = delivery.from.session(&packet.sid);
         let Some(record) = self.store.get(RECEIVER, &session)? else {
-            return self.wait(&packet.sid, delivery, now);
+            return self.wait(&packet.sid, delivery, now, arrived);
         };
         let mut receiver = Receiver::decode(&record)?;
         let content_key = match message::receive_key(&mut receiver, &packet, delivery.content_hash, &self.device_id, keys, now) {
-            Err(Error::Waiting) => return self.wait(&packet.sid, delivery, now),
+            Err(Error::Waiting) => return self.wait(&packet.sid, delivery, now, arrived),
             other => other?,
         };
         let outline = Outline {
@@ -542,8 +548,8 @@ impl Device {
     /// Keeps a packet that cannot be opened yet. A sender device has packets waiting in at
     /// most `RECEIVING_SESSIONS` sessions, each with at most `WAITING_PACKETS`, so that
     /// packets for sessions it invents cannot fill the store (sections 7.7 and 7.8).
-    fn wait(&mut self, sid: &[u8; 8], delivery: &Delivery, now: u64) -> Result<Incoming> {
-        if delivery.packet.len() > WAITING_PACKET {
+    fn wait(&mut self, sid: &[u8; 8], delivery: &Delivery, now: u64, arrived: u64) -> Result<Incoming> {
+        if delivery.packet.len() > WAITING_PACKET || now.saturating_sub(arrived) >= WAITING_LIFETIME {
             return Err(Error::Rejected);
         }
         let from = delivery.from;
@@ -567,20 +573,22 @@ impl Device {
         if !known && index.0.len() >= RECEIVING_SESSIONS || waiting.0.len() >= WAITING_PACKETS {
             return Err(Error::Rejected);
         }
-        waiting.0.push(Held { stored_at: now, conversation_id: delivery.conversation_id.to_vec(), message_id: *delivery.message_id, content_hash: *delivery.content_hash, packet: delivery.packet.to_vec() });
+        waiting.0.push(Held { stored_at: arrived, conversation_id: delivery.conversation_id.to_vec(), message_id: *delivery.message_id, content_hash: *delivery.content_hash, packet: delivery.packet.to_vec() });
+        let newest = index.0.iter().filter(|(other, _)| other == sid).map(|(_, newest)| *newest).max().unwrap_or(arrived).max(arrived);
         index.0.retain(|(other, _)| other != sid);
-        index.0.push((*sid, now));
+        index.0.push((*sid, newest));
         batch.put(WAITING, &session, &waiting.encode());
         index.stage(&mut batch, from);
         self.store.commit(batch)?;
         Err(Error::Waiting)
     }
 
-    /// Keeps the packet of a message whose setup cannot be checked yet, under the limits of
-    /// packets that wait.
-    pub fn hold(&mut self, delivery: &Delivery, now: u64) -> Result<Incoming> {
+    /// Keeps a packet that cannot be processed yet, under the limits of packets that wait.
+    /// `arrived` is when it first reached this device. A packet without a conversation is a
+    /// detached one, or the packet of a deleted message when it is not detached.
+    pub fn hold(&mut self, delivery: &Delivery, now: u64, arrived: u64) -> Result<Incoming> {
         let packet = Packet::decode(delivery.packet)?;
-        self.wait(&packet.sid, delivery, now)
+        self.wait(&packet.sid, delivery, now, arrived)
     }
 
     /// Sessions of a peer with packets kept waiting that have not expired, by the first eight
@@ -611,13 +619,19 @@ impl Device {
         self.store.commit(batch)
     }
 
-    /// Detached packets kept for a session, oldest first.
-    pub fn waiting_detached(&self, from: &Peer, sid: &[u8]) -> Result<Vec<Vec<u8>>> {
+    /// Packets kept for a session that belong to no message: detached packets and packets
+    /// of deleted messages, oldest first. The client processes them.
+    pub fn waiting_without_message(&self, from: &Peer, sid: &[u8]) -> Result<Vec<Kept>> {
         if sid.len() < 8 {
             return Err(Error::Input);
         }
         let waiting = Waiting::decode(self.store.get(WAITING, &from.session(sid))?.as_deref().map(|record| &record[..]))?;
-        Ok(waiting.0.into_iter().map(|held| held.packet).filter(|packet| Packet::decode(packet).is_ok_and(|packet| packet.detached)).collect())
+        Ok(waiting
+            .0
+            .into_iter()
+            .filter(|held| held.conversation_id.is_empty())
+            .map(|held| Kept { detached: Packet::decode(&held.packet).is_ok_and(|packet| packet.detached), content_hash: held.content_hash, stored_at: held.stored_at, packet: held.packet })
+            .collect())
     }
 
     /// Packets kept for a session that carry its setup.
@@ -641,14 +655,15 @@ impl Device {
             let waiting = Waiting::decode(self.store.get(WAITING, &session)?.as_deref().map(|record| &record[..]))?;
             let mut progress = false;
             for held in &waiting.0 {
-                // Detached packets are tried by the client, which acts on what they carry.
-                if Packet::decode(&held.packet).is_ok_and(|packet| packet.detached) {
+                // Detached packets and those of deleted messages are tried by the client, which
+                // acts on what they carry.
+                if held.conversation_id.is_empty() {
                     continue;
                 }
                 // Take the packet out first, so that a packet that waits again is stored once.
                 self.take_waiting(from, sid, &held.packet)?;
                 let delivery = Delivery { from, conversation_id: &held.conversation_id, message_id: &held.message_id, content_hash: &held.content_hash, packet: &held.packet };
-                match self.receive(&delivery, keys, now) {
+                match self.receive_at(&delivery, keys, now, held.stored_at) {
                     Ok(incoming) => {
                         // A packet that arrived again and opened meanwhile is not news.
                         if incoming.new {
@@ -732,6 +747,17 @@ impl Sessions {
         }
         Ok(Self(out))
     }
+}
+
+/// A kept packet that belongs to no message.
+pub struct Kept {
+    pub packet: Vec<u8>,
+    /// Zero for a detached packet.
+    pub content_hash: [u8; 64],
+    /// When the packet first arrived.
+    pub stored_at: u64,
+    /// A detached packet; otherwise the packet of a deleted message.
+    pub detached: bool,
 }
 
 /// Sessions of one peer that have packets waiting, with the time the newest arrived.

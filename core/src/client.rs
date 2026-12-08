@@ -958,7 +958,7 @@ impl Client {
                 Err(Error::Rejected) => self.listens_to(delivery.from, now)?,
                 // The setup cannot be checked yet: the packet is kept, and `retry` checks
                 // the setup again (section 7.7).
-                Err(Error::Waiting) => return Err(self.device.hold(delivery, now).err().unwrap_or(Error::Waiting)),
+                Err(Error::Waiting) => return Err(self.device.hold(delivery, now, now).err().unwrap_or(Error::Waiting)),
                 Err(error) => return Err(error),
             }
         }
@@ -1024,14 +1024,14 @@ impl Client {
         let mut processed = Vec::new();
         loop {
             let mut progress = false;
-            for packet in self.device.waiting_detached(from, sid)? {
-                self.device.take_waiting(from, sid, &packet)?;
-                match self.receive_detached(from, &packet, now) {
+            for kept in self.device.waiting_without_message(from, sid)?.into_iter().filter(|kept| kept.detached) {
+                self.device.take_waiting(from, sid, &kept.packet)?;
+                match self.receive_detached_at(from, &kept.packet, now, kept.stored_at) {
                     Ok(notice) => {
                         processed.push(notice);
                         progress = true;
                     }
-                    // Kept again by `receive_detached`.
+                    // Kept again, with its age.
                     Err(Error::Waiting) => {}
                     Err(_) => progress = true,
                 }
@@ -1060,12 +1060,17 @@ impl Client {
     /// A packet that the service delivered on its own: a step, a control payload or a
     /// history key.
     pub fn receive_detached(&mut self, from: &Peer, packet: &[u8], now: u64) -> Result<(Notice, Vec<Action>)> {
+        self.receive_detached_at(from, packet, now, now)
+    }
+
+    /// `arrived` is when the packet first reached this device.
+    fn receive_detached_at(&mut self, from: &Peer, packet: &[u8], now: u64, arrived: u64) -> Result<(Notice, Vec<Action>)> {
         match self.process_detached(from, packet, now) {
             // The setup cannot be checked yet, or the packet needs one that has not arrived:
             // it is kept, and `retry_detached` processes it later.
             Err(Error::Waiting) => {
                 let delivery = Delivery { from, conversation_id: &[], message_id: &[0; 16], content_hash: &[0; 64], packet };
-                Err(self.device.hold(&delivery, now).err().unwrap_or(Error::Waiting))
+                Err(self.device.hold(&delivery, now, arrived).err().unwrap_or(Error::Waiting))
             }
             other => other,
         }

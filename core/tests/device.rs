@@ -375,3 +375,17 @@ fn the_sessions_with_waiting_packets_are_listed_until_they_expire() {
     assert!(bob.device.waiting_sessions(&bob.peer, NOW + 1).unwrap().is_empty());
     assert_eq!(bob.device.waiting_sessions(&alice.peer, NOW + WAITING_LIFETIME).unwrap(), vec![[2; 8]]);
 }
+
+#[test]
+fn a_retried_packet_keeps_its_age_and_expires_on_time() {
+    let directory = Directory::new("waiting-age");
+    let (alice, mut bob) = (party(&directory, 1), party(&directory, 2));
+    assert_eq!(hold(&mut bob, &alice.peer, 1, 0, 32, NOW), Some(Error::Waiting));
+    // Retried just before it expires, it still cannot open and is kept with its first time.
+    assert!(bob.device.retry(&alice.peer, &[1; 8], &bob.keys, NOW + WAITING_LIFETIME - 1).unwrap().is_empty());
+    assert_eq!(bob.device.waiting_sessions(&alice.peer, NOW + WAITING_LIFETIME - 1).unwrap(), vec![[1; 8]]);
+    assert!(bob.device.waiting_sessions(&alice.peer, NOW + WAITING_LIFETIME).unwrap().is_empty());
+    // Retried after it expired, it is dropped.
+    assert!(bob.device.retry(&alice.peer, &[1; 8], &bob.keys, NOW + WAITING_LIFETIME).unwrap().is_empty());
+    assert!(bob.device.waiting_sessions(&alice.peer, NOW).unwrap().is_empty());
+}
