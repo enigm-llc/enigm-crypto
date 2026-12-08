@@ -47,8 +47,14 @@ CARGO_TARGET_DIR="${SCRATCH}/elsewhere" \
 test -f "${ROOT}/ios/EnigmCryptoNative.xcframework/Info.plist"
 test ! -e "${SCRATCH}/elsewhere"
 # The fiat backend leaves fiat_* symbols in the framework; the default backend leaves none.
-for binary in "${ROOT}"/ios/EnigmCryptoNative.xcframework/*/EnigmCryptoNative.framework/EnigmCryptoNative; do
-  if nm -a "${binary}" | grep -qi fiat; then
+# Capture nm's output first: piping it into `grep -q` lets grep exit early, nm then dies of
+# SIGPIPE and, under pipefail, a match would be read as "no match". A failing nm aborts (set -e).
+binaries=("${ROOT}"/ios/EnigmCryptoNative.xcframework/*/EnigmCryptoNative.framework/EnigmCryptoNative)
+test "${#binaries[@]}" -eq 2
+for binary in "${binaries[@]}"; do
+  symbols="$(nm -a "${binary}")"
+  test -n "${symbols}"
+  if grep -qi fiat <<<"${symbols}"; then
     echo "FAIL: ${binary} was built with the fiat curve25519 backend" >&2; exit 1
   fi
 done
