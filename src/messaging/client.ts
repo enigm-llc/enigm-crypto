@@ -445,8 +445,10 @@ export class MessagingClient extends Verifier {
 
   /**
    * A packet whose message was deleted before it arrived: the session
-   * advances and nothing is kept. If the packet opens its session, the
-   * session is set up as it would be with the message.
+   * advances and no key is kept. If the packet opens its session, the
+   * session is set up as it would be with the message. A packet that has to
+   * wait (its setup cannot be checked yet, or it needs a step) is kept, and
+   * `retry` processes it later.
    */
   async receiveDeleted(from: Peer, contentHash: Bytes, packet: Bytes, now: number, knownAccount = true): Promise<{generation: number; actions: Action[]}> {
     const parts = await this.run(Op.receiveDeleted, [...peerFields(from), contentHash, packet, flag(knownAccount), number(now)]);
