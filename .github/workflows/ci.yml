@@ -82,6 +82,8 @@ jobs:
       - run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
       - name: JSI bridge in Hermes (sanitized)
         run: bash scripts/test-jsi-bridge.sh
+      - name: EC-PQAI JSI binding in Hermes (sanitized)
+        run: bash scripts/test-jsi-binding.sh
       - name: Native build ignores ambient Cargo configuration
         run: bash scripts/test-native-build-isolation.sh
 

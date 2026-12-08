@@ -143,6 +143,38 @@ globalThis.__flush = () => { while (globalThis.__immediates.length > 0) globalTh
     check(threw, 'a malformed call throws');
   }
 
+  // Numbers from JavaScript are doubles: NaN passes every comparison, and converting it, an
+  // infinity or a fraction to an integer is undefined. Views whose bounds are not exact
+  // indexes inside their buffer, and operations that are not exact 16-bit integers, are
+  // refused before any pointer is formed.
+  const backing = new ArrayBuffer(16);
+  const views = [
+    {buffer: backing, byteOffset: NaN, byteLength: 4},
+    {buffer: backing, byteOffset: 0, byteLength: NaN},
+    {buffer: backing, byteOffset: NaN, byteLength: NaN},
+    {buffer: backing, byteOffset: Infinity, byteLength: 0},
+    {buffer: backing, byteOffset: 0, byteLength: Infinity},
+    {buffer: backing, byteOffset: 1.5, byteLength: 1},
+    {buffer: backing, byteOffset: 0, byteLength: 2.5},
+    {buffer: backing, byteOffset: -1, byteLength: 1},
+    {buffer: backing, byteOffset: 8, byteLength: 9},
+    {buffer: backing, byteOffset: 17, byteLength: 0},
+    {buffer: backing, byteOffset: 2 ** 64, byteLength: 0},
+  ];
+  for (const view of views) {
+    let threw = false;
+    try { native.call(session, 1, view, () => {}, () => {}); } catch (error) { threw = true; }
+    check(threw, 'a view out of bounds throws: ' + view.byteOffset + ', ' + view.byteLength);
+  }
+  for (const operation of [NaN, Infinity, -1, 1.5, 65536, -0.5]) {
+    let threw = false;
+    try { native.call(session, operation, new Uint8Array(1), () => {}, () => {}); } catch (error) { threw = true; }
+    check(threw, 'an operation that is not a 16-bit integer throws: ' + operation);
+  }
+  // A view of the whole buffer and an empty one at its end are fine.
+  pending.push(call(session, 1, [new Uint8Array(2624)]).then(() => {}));
+  pending.push(new Promise((resolve, reject) => native.call(session, 1, {buffer: backing, byteOffset: 16, byteLength: 0}, resolve, reject)).then(() => check(false, 'an empty identity must fail'), (status) => check(status === 1, 'an empty input is an input error, got ' + status)));
+
   Promise.all(pending).then(() => {
     check(sequence.length === 200 && sequence.every((value, index) => value === index), 'answers arrive in order: ' + sequence.length + ' answers, first ' + sequence.slice(0, 6).join(','));
     check(order.indexOf('identity') < order.indexOf('create'), 'operations of a session run in order');

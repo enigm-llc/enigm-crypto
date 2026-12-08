@@ -2,6 +2,7 @@
 
 #include <pthread.h>
 
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -177,6 +178,13 @@ class Lifetime final : public jsi::HostObject {
   std::shared_ptr<State> state_;
 };
 
+// JavaScript numbers arrive as doubles. Every comparison with NaN is false, and converting
+// NaN, an infinity or a value out of range to an integer is undefined, so a number is used
+// as an index only when it is finite, integral, not negative and exact.
+bool isIndex(double value) {
+  return std::isfinite(value) && value >= 0 && value <= 9007199254740991.0 && std::floor(value) == value;
+}
+
 std::vector<uint8_t> copyBytes(jsi::Runtime &rt, const jsi::Value &value) {
   if (!value.isObject()) throw jsi::JSError(rt, "ECPQAI_INPUT");
   jsi::Object view = value.getObject(rt);
@@ -186,11 +194,16 @@ std::vector<uint8_t> copyBytes(jsi::Runtime &rt, const jsi::Value &value) {
   jsi::Value offsetValue = view.getProperty(rt, "byteOffset");
   jsi::Value lengthValue = view.getProperty(rt, "byteLength");
   if (!offsetValue.isNumber() || !lengthValue.isNumber()) throw jsi::JSError(rt, "ECPQAI_INPUT");
-  const double offset = offsetValue.getNumber();
-  const double length = lengthValue.getNumber();
-  if (offset < 0 || length < 0 || offset + length > static_cast<double>(buffer.size(rt))) throw jsi::JSError(rt, "ECPQAI_INPUT");
-  const uint8_t *start = buffer.data(rt) + static_cast<size_t>(offset);
-  return std::vector<uint8_t>(start, start + static_cast<size_t>(length));
+  const double offsetNumber = offsetValue.getNumber();
+  const double lengthNumber = lengthValue.getNumber();
+  if (!isIndex(offsetNumber) || !isIndex(lengthNumber)) throw jsi::JSError(rt, "ECPQAI_INPUT");
+  const size_t offset = static_cast<size_t>(offsetNumber);
+  const size_t length = static_cast<size_t>(lengthNumber);
+  // Every getter has run: the buffer's size and memory are taken only now.
+  const size_t capacity = buffer.size(rt);
+  if (offset > capacity || length > capacity - offset) throw jsi::JSError(rt, "ECPQAI_INPUT");
+  const uint8_t *start = buffer.data(rt) + offset;
+  return std::vector<uint8_t>(start, start + length);
 }
 
 void wipe(std::vector<uint8_t> &bytes) {
@@ -226,8 +239,9 @@ void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> callInvoker) 
     if (count != 5 || !args[0].isNumber() || !args[1].isNumber() || !args[3].isObject() || !args[4].isObject()) {
       throw jsi::JSError(rt, "ECPQAI_INPUT");
     }
-    const double operation = args[1].getNumber();
-    if (operation < 0 || operation > 65535) throw jsi::JSError(rt, "ECPQAI_INPUT");
+    const double operationNumber = args[1].getNumber();
+    if (!isIndex(operationNumber) || operationNumber > 65535) throw jsi::JSError(rt, "ECPQAI_INPUT");
+    const uint16_t operation = static_cast<uint16_t>(operationNumber);
     ecpqai_session *session = state->sessions.find(args[0].getNumber());
     if (session == nullptr) throw jsi::JSError(rt, "ECPQAI_INPUT");
     auto input = std::make_shared<std::vector<uint8_t>>(copyBytes(rt, args[2]));
@@ -238,7 +252,7 @@ void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> callInvoker) 
     state->worker.post([session, operation, input, id, weak, callInvoker] {
       uint8_t *output = nullptr;
       size_t length = 0;
-      const int32_t status = ecpqai_call(session, static_cast<uint16_t>(operation), input->data(), input->size(), &output, &length);
+      const int32_t status = ecpqai_call(session, operation, input->data(), input->size(), &output, &length);
       wipe(*input);
       // Owned from here on, so that the result is erased and released even if the answer
       // is never delivered because the runtime went away.
