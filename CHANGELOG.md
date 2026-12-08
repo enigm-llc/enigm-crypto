@@ -31,6 +31,13 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
   session of a different recipient. Packets addressed to another account are rejected; messages
   from device-only sessions stay readable only with an authenticated sender, and peers
   re-establish a session with a prekey once.
+  can no longer substitute a recipient identity when the host skips verification. The sender's own
+  device target must belong to the sending account.
+- Store witnessed identity trust inside the transparency checkpoint record, written once with the
+  checkpoint it was established under. Checkpoint and trust were two writes, so an interruption
+  could leave trust without its checkpoint (or the reverse); a trust record without a checkpoint
+  now grants nothing. Legacy separate trust records are still read, and a reset first moves them
+  under the checkpoint so an interrupted reset stays consistent and can be retried.
 - Session transitions return states that own every retained secret: wiping a predecessor state, as
   callers do after each transition, previously zeroed the successor's root, receive-chain and
   skipped-message keys, leaving predictable keys and breaking later decryption.

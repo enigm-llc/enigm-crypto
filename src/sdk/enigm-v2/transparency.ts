@@ -101,6 +101,7 @@ export const createEnigmTransparencyVerifier = (
     version: 1;
     size: number;
     rootHash: string;
+    trustedIdentities?: string[];
   };
 
   const verifyIdentityBindingEnigmV2 = (
@@ -114,12 +115,15 @@ export const createEnigmTransparencyVerifier = (
     `trust:${hash(accountId)}`;
 
   const loadTrustedIdentities = async (
-    accountId: string
+    accountId: string, checkpoint: StoredCheckpointV2 | null
   ): Promise<Set<string>> => {
-    const stored = await store.read(identityTrustLabel(accountId));
-    if (!stored) return new Set();
+    if (!checkpoint) return new Set();
     try {
-      const parsed = JSON.parse(stored) as unknown;
+      let parsed: unknown = checkpoint.trustedIdentities;
+      if (parsed === undefined) {
+        const legacy = await store.read(identityTrustLabel(accountId));
+        parsed = legacy ? JSON.parse(legacy) : [];
+      }
       if (
         !Array.isArray(parsed) ||
         parsed.length > 4_096 ||
@@ -382,26 +386,16 @@ export const createEnigmTransparencyVerifier = (
     witnessed: boolean
   ): Promise<void> => {
     await store.exclusive(accountId, async () => {
-      const trustedIdentities = await loadTrustedIdentities(accountId);
+      const previous = await loadStoredCheckpoint(accountId);
+      const trustedIdentities = await loadTrustedIdentities(accountId, previous);
       assertWitnessContinuity(
         witnessed,
         trustedIdentities,
         identityKeyCommitment
       );
-      const previous = await loadStoredCheckpoint(accountId);
       if (previous) await verifyCheckpointAdvance(previous, next);
-      await storeValue(JSON.stringify(next), checkpointLabel(accountId));
-      if (witnessed) {
-        trustedIdentities.add(identityKeyCommitment);
-        await storeValue(
-          JSON.stringify(
-            [...trustedIdentities].sort((left, right) =>
-              left.localeCompare(right)
-            )
-          ),
-          identityTrustLabel(accountId)
-        );
-      }
+      if (witnessed) trustedIdentities.add(identityKeyCommitment);
+      await storeValue(JSON.stringify({...next, trustedIdentities: [...trustedIdentities].sort()}), checkpointLabel(accountId));
     });
   };
 
@@ -577,10 +571,26 @@ export const createEnigmTransparencyVerifier = (
     accountId: string
   ): Promise<void> => {
     assertWellFormedUtf16(accountId, "Key transparency account identifier");
-    await store.exclusive(accountId, () => Promise.all([
-      store.delete(checkpointLabel(accountId)),
-      store.delete(identityTrustLabel(accountId)),
-    ]).then(() => undefined));
+    await store.exclusive(accountId, async () => {
+      const label = checkpointLabel(accountId);
+      const legacy = await store.read(identityTrustLabel(accountId));
+      if (legacy !== null) {
+        // Move legacy trust under the checkpoint first. After this write either
+        // delete may be retried without changing the effective trust decision.
+        const raw = await store.read(label);
+        if (raw) {
+          let checkpoint;
+          try { checkpoint = JSON.parse(raw); } catch { /* Already unreadable; reset still works. */ }
+          if (checkpoint && typeof checkpoint === "object" && checkpoint.trustedIdentities === undefined) {
+            let identities: unknown = null;
+            try { identities = JSON.parse(legacy); } catch { /* Preserve fail-closed legacy trust. */ }
+            await storeValue(JSON.stringify({...checkpoint, trustedIdentities: identities}), label);
+          }
+        }
+        await store.delete(identityTrustLabel(accountId));
+      }
+      await store.delete(label);
+    });
   };
 
   return {
