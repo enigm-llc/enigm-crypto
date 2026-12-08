@@ -1004,3 +1004,49 @@ fn remaining_packets_go_only_to_verified_devices_and_stop_on_an_alert() {
     assert_eq!(alice.client.verify_scanned(&shown).err(), Some(Error::Rejected));
     assert_eq!(alice.client.send_remaining(&CONVERSATION, &id, &[bob.peer()]).err(), Some(Error::State));
 }
+
+/// A device with the account and device identifiers of `of` and an identity of its own:
+/// what a service that forges a sender would present.
+fn impostor(directory: &Directory, of: &User, seed: u64, log: &Log) -> User {
+    let store_file = directory.0.join(format!("impostor-{seed}.db"));
+    let store = Store::open(&store_file, &STORAGE_KEY, 0, random(seed)).unwrap();
+    // The device identifier is the first draw; the identity comes from the following ones.
+    let (mut first, mut rest) = (random(u64::from(of.account_id[0]) * 1000 + 1), random(seed + 1));
+    let mut drawn = false;
+    let forked: Random = Box::new(move |out: &mut [u8]| if std::mem::replace(&mut drawn, true) { rest(out) } else { first(out) });
+    let (client, entry, maintenance) = Client::create(store, &of.account_id, forked, NOW, 0, [0; 64]).unwrap();
+    let mut user = User { client, account_id: of.account_id.clone(), entries: vec![(entry.encoded, entry.signature)], setup_key: maintenance.setup_key.clone().unwrap(), receive_key: maintenance.receive_key.clone().unwrap(), store_file, held_checkpoint: 0 };
+    user.sync(log, NOW);
+    user
+}
+
+/// A packet without a setup for a session nobody set up.
+fn invented_packet(sid: u8) -> Vec<u8> {
+    let mut packet = vec![0x10];
+    packet.extend_from_slice(&[sid; 8]);
+    packet.extend_from_slice(&[0; 8 + 12]);
+    packet.extend_from_slice(&[0xaa; 32]);
+    packet
+}
+
+#[test]
+fn nothing_is_kept_from_a_device_whose_setup_failed_its_signature() {
+    let directory = Directory::new("ignored");
+    let (alice, mut bob, log) = connected(&directory);
+    let mut forger = impostor(&directory, &alice, 9000, &log);
+    assert_eq!(forger.peer(), alice.peer());
+    forger.learn(&bob, &log, NOW);
+    forger.client.prepare_session(&bob.peer(), b"", NOW).unwrap();
+    let forged = forger.client.send(&CONVERSATION, std::slice::from_ref(&bob.account_id), message::KEPT, &text(b"forged"), NOW).unwrap();
+
+    // The setup opens, but it is not signed by the identity Alice's list holds: the packet
+    // is refused and not kept (section 7.3).
+    assert_eq!(deliver(&mut bob, &forger, &forged, NOW).err(), Some(Error::Rejected));
+    // For an hour, nothing from that device is kept, whatever it carries.
+    let packet = invented_packet(9);
+    let delivery = Delivery { from: &alice.peer(), conversation_id: &CONVERSATION, message_id: &[9; 16], content_hash: &[0; 64], packet: &packet };
+    assert_eq!(bob.client.receive(&delivery, true, NOW + 59 * 60 * 1000).err(), Some(Error::Rejected));
+    assert_eq!(bob.client.receive_deleted(&alice.peer(), &[0; 64], &packet, true, NOW).err(), Some(Error::Rejected));
+    // Then it is listened to again.
+    assert_eq!(bob.client.receive(&delivery, true, NOW + 61 * 60 * 1000).err(), Some(Error::Waiting));
+}

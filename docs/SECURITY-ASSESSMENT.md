@@ -70,6 +70,7 @@ is released. Each finding was reproduced by a test that fails on the previous co
 | Finding | Disposition | Remaining boundary |
 | --- | --- | --- |
 | Packets for sessions a sender invents were kept waiting without a bound on the number of sessions, so any sender could fill the receiver's store with 64 packets per invented session for 7 days; a packet larger than a waiting record can hold was stored and made the record unreadable | At most 4 sessions with waiting packets per sender device, as for receiving sessions (section 7.8), each with at most 64 packets; packets over 64 KiB are refused before they are stored; expired sessions, dropped peers and forgotten messages clear the index | A sender with many devices or accounts still gets 4 × 64 packets per device; the service's limits on devices and accounts bound the total |
+| A device whose setup failed its signature check was marked as ignored for an hour, but its packets were still kept waiting, the forged one included, and later packets of it were still processed | Packets of an ignored device, and of a device removed from its account, are refused before any setup is processed or anything is stored, and right after a setup check marks the device ignored; a test forges Alice's device with another identity | A service can still make a genuine device ignored for an hour by delivering a forged setup in its name; it can withhold that device's messages anyway |
 
 ## Review areas
 

@@ -845,6 +845,15 @@ impl Client {
         Ok(())
     }
 
+    /// A device that has left its account, or whose setup failed its signature within the
+    /// hour, is not listened to: nothing it sends is opened or kept (sections 7.3 and 11).
+    fn listens_to(&self, from: &Peer, now: u64) -> Result<()> {
+        if self.ignored(from, now)? || self.listed(&from.account_id)?.is_some_and(|listed| listed.list.removed.contains(&from.device_id)) {
+            return Err(Error::Rejected);
+        }
+        Ok(())
+    }
+
     fn ignored(&self, peer: &Peer, now: u64) -> Result<bool> {
         let name = crate::encoding::frame(&[&peer.account_id, &peer.device_id]);
         Ok(self.device.record(IGNORED, &name)?.and_then(|record| record[..].try_into().ok().map(u64::from_be_bytes)).is_some_and(|until| now < until))
@@ -938,19 +947,16 @@ impl Client {
     pub fn receive(&mut self, delivery: &Delivery, known_account: bool, now: u64) -> Result<Inbound> {
         let mut actions = Vec::new();
         let parsed = Packet::decode(delivery.packet)?;
+        self.listens_to(delivery.from, now)?;
         // The setup travels with every packet until the service has accepted one; it is
         // processed once.
         if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(delivery.from, &parsed.sid).unwrap_or(false)) {
             match self.accept_setup(delivery.from, (header, sealed), b"", known_account, now, &mut actions) {
-                // A setup seen before is refused; the packet may still be new.
-                Ok(_) | Err(Error::Rejected) => {}
+                Ok(_) => {}
+                // A setup seen before is refused and the packet may still be new; one that
+                // failed its signature has made the device ignored.
+                Err(Error::Rejected) => self.listens_to(delivery.from, now)?,
                 Err(error) => return Err(error),
-            }
-        }
-        // A device that has left its account is not listened to.
-        if let Some(listed) = self.listed(&delivery.from.account_id)? {
-            if listed.list.removed.contains(&delivery.from.device_id) {
-                return Err(Error::Rejected);
             }
         }
         let keys = self.own_keys()?;
@@ -970,14 +976,13 @@ impl Client {
     pub fn receive_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], known_account: bool, now: u64) -> Result<(u64, Vec<Action>)> {
         let mut actions = Vec::new();
         let parsed = Packet::decode(packet)?;
+        self.listens_to(from, now)?;
         if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(from, &parsed.sid).unwrap_or(false)) {
             match self.accept_setup(from, (header, sealed), b"", known_account, now, &mut actions) {
-                Ok(_) | Err(Error::Rejected) => {}
+                Ok(_) => {}
+                Err(Error::Rejected) => self.listens_to(from, now)?,
                 Err(error) => return Err(error),
             }
-        }
-        if self.listed(&from.account_id)?.is_some_and(|listed| listed.list.removed.contains(&from.device_id)) {
-            return Err(Error::Rejected);
         }
         let keys = self.own_keys()?;
         let (_, state) = self.device.receive_deleted_state(from, content_hash, packet, &keys, now)?;
@@ -987,6 +992,7 @@ impl Client {
 
     /// Tries the packets kept for a session again.
     pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
+        self.listens_to(from, now)?;
         let keys = self.own_keys()?;
         let opened = self.device.retry(from, sid, &keys, now)?;
         for (_, _, incoming) in &opened {
@@ -1004,14 +1010,13 @@ impl Client {
     pub fn receive_detached(&mut self, from: &Peer, packet: &[u8], now: u64) -> Result<(Notice, Vec<Action>)> {
         let mut actions = Vec::new();
         let parsed = Packet::decode(packet)?;
+        self.listens_to(from, now)?;
         if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(from, &parsed.sid).unwrap_or(false)) {
             match self.accept_setup(from, (header, sealed), b"", true, now, &mut actions) {
-                Ok(_) | Err(Error::Rejected) => {}
+                Ok(_) => {}
+                Err(Error::Rejected) => self.listens_to(from, now)?,
                 Err(error) => return Err(error),
             }
-        }
-        if self.listed(&from.account_id)?.is_some_and(|listed| listed.list.removed.contains(&from.device_id)) {
-            return Err(Error::Rejected);
         }
         let keys = self.own_keys()?;
         let (received, _) = self.device.receive_detached(from, packet, &keys, now)?;
