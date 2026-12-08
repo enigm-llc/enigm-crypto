@@ -103,6 +103,16 @@ const opened = await messages.decryptMessage({
 });
 ```
 
+Device sessions are addressed by both accounts and both devices (`a1-` session ids), so devices of
+different accounts never share a session even when their identifiers collide, and each session
+records the recipient account, device and identity it was sealed to; reusing it for a different
+identity is refused. `needsMessageSession(accountId, conversationId, senderDeviceId,
+recipientDeviceId, recipientAccountId)` reports whether a target needs prekey material and a proof;
+without `recipientAccountId` it always answers `true`. Packets for another account are rejected.
+Messages from sessions created before this scheme (device-only ids) remain readable only with an
+authenticated sender; new messages always use account-scoped sessions, so existing peers re-establish
+a session with a prekey once.
+
 This is an integration outline: adapter variables are deliberately host-supplied. For a complete
 runnable example with volatile stores, generated keys and a simulated log and witness, use
 [`examples/messages.ts`](../examples/messages.ts). Production must obtain proofs from its

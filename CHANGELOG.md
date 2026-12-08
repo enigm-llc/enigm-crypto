@@ -26,6 +26,12 @@ bytes are unchanged.
   (binding `identityKeyId` to `userId`/`deviceId`) before sealing a session. A compromised directory
   can no longer substitute a recipient identity when the host skips verification. The sender's own
   device target must belong to the sending account.
+- Address device sessions by both accounts and both devices (`a1-` session ids) and record the
+  recipient account, device and identity of each session. Previously sessions were keyed by device
+  ids only, so a message to another account's device with a colliding id reused the existing
+  session of a different recipient. Packets addressed to another account are rejected; messages
+  from device-only sessions stay readable only with an authenticated sender, and peers
+  re-establish a session with a prekey once.
 - Session transitions return states that own every retained secret: wiping a predecessor state, as
   callers do after each transition, previously zeroed the successor's root, receive-chain and
   skipped-message keys, leaving predictable keys and breaking later decryption.
