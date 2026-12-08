@@ -96,6 +96,7 @@ pub mod op {
     pub const FORGET: u16 = 126;
     pub const RECEIVE_DELETED: u16 = 127;
     pub const WAITING_SESSIONS: u16 = 128;
+    pub const RETRY_DETACHED: u16 = 129;
     pub const LINK_CODE: u16 = 130;
     pub const LINK_OFFER: u16 = 131;
     pub const LINK_ACCEPT: u16 = 132;
@@ -260,6 +261,18 @@ impl Results {
 
     fn finish(self) -> Vec<u8> {
         frame(&self.0.iter().map(|part| &part[..]).collect::<Vec<_>>())
+    }
+}
+
+#[cfg(feature = "messaging")]
+fn notice_fields(notice: Notice) -> (u64, Vec<u8>) {
+    match notice {
+        Notice::Nothing => (0, Vec::new()),
+        Notice::SessionDropped => (1, Vec::new()),
+        Notice::LinkOffer => (2, Vec::new()),
+        Notice::LinkAccept(transcript) => (3, transcript.to_vec()),
+        Notice::HistoryKey => (4, Vec::new()),
+        Notice::Verified => (5, Vec::new()),
     }
 }
 
@@ -739,15 +752,21 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
         op::RECEIVE_DETACHED => {
             let a = Arguments::parse(input, 4)?;
             let (notice, raised) = client.receive_detached(&a.peer(0)?, a.bytes(2), a.number(3)?)?;
-            let (code, extra): (u64, Vec<u8>) = match notice {
-                Notice::Nothing => (0, Vec::new()),
-                Notice::SessionDropped => (1, Vec::new()),
-                Notice::LinkOffer => (2, Vec::new()),
-                Notice::LinkAccept(transcript) => (3, transcript.to_vec()),
-                Notice::HistoryKey => (4, Vec::new()),
-                Notice::Verified => (5, Vec::new()),
-            };
+            let (code, extra) = notice_fields(notice);
             out.number(code).bytes(&extra).bytes(&actions(&raised)).number(client.device().generation())
+        }
+        op::RETRY_DETACHED => {
+            // account, device, first eight bytes of the session, time
+            let a = Arguments::parse(input, 4)?;
+            let processed = client.retry_detached(&a.peer(0)?, a.bytes(2), a.number(3)?)?;
+            let items: Vec<Vec<u8>> = processed
+                .into_iter()
+                .map(|(notice, raised)| {
+                    let (code, extra) = notice_fields(notice);
+                    frame(&[&code.to_be_bytes(), &extra, &actions(&raised)])
+                })
+                .collect();
+            out.bytes(&list(&items)).number(client.device().generation())
         }
         op::RETRY => {
             let a = Arguments::parse(input, 4)?;

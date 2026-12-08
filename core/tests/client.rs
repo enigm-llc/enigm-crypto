@@ -1076,3 +1076,30 @@ fn a_message_whose_setup_waits_for_the_senders_list_is_kept_and_opens_later() {
     assert!(bob.client.retry(&alice.peer(), &sid, NOW).unwrap().is_empty());
     assert!(!deliver(&mut bob, &alice, &sent, NOW).unwrap().incoming.new);
 }
+
+#[test]
+fn a_detached_packet_whose_setup_waits_is_kept_and_processed_later() {
+    let directory = Directory::new("detached-waits");
+    let mut log = Log::default();
+    let mut alice = user(&directory, 1, &mut log);
+    let mut bob = user(&directory, 2, &mut log);
+    alice.sync(&log, NOW);
+    bob.sync(&log, NOW);
+    bob.learn(&alice, &log, NOW);
+    bob.client.prepare_session(&alice.peer(), b"", NOW).unwrap();
+    // Bob asks Alice for a new session on the session it has just set up; the packet carries
+    // the setup, and Alice has not fetched Bob's list yet.
+    let asked = bob.client.ask_for_session(&alice.peer(), [9; 16], NOW).unwrap().unwrap();
+    assert_eq!(alice.client.receive_detached(&bob.peer(), &asked, NOW).err(), Some(Error::Waiting));
+    let sid = ecpqai_core::packet::Packet::decode(&asked).unwrap().sid;
+    assert_eq!(alice.client.waiting_sessions(&bob.peer(), NOW).unwrap(), vec![sid]);
+
+    alice.learn(&bob, &log, NOW);
+    // Messages are tried apart from detached packets; the detached one is processed once.
+    assert!(alice.client.retry(&bob.peer(), &sid, NOW).unwrap().is_empty());
+    let processed = alice.client.retry_detached(&bob.peer(), &sid, NOW).unwrap();
+    assert_eq!(processed.len(), 1);
+    assert_eq!(processed[0].0, Notice::SessionDropped);
+    assert!(alice.client.retry_detached(&bob.peer(), &sid, NOW).unwrap().is_empty());
+    assert!(alice.client.waiting_sessions(&bob.peer(), NOW).unwrap().is_empty());
+}

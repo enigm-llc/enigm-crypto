@@ -998,21 +998,53 @@ impl Client {
         self.device.waiting_sessions(from, now)
     }
 
-    /// Tries the packets kept for a session again.
-    pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
+    /// Packets may be waiting for their setup to be checked. Whether the account was known is
+    /// not kept with them, so the setup counts as one from an unknown account.
+    fn retry_setup(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<()> {
         self.listens_to(from, now)?;
-        // Packets may be waiting for their setup to be checked. Whether the account was
-        // known is not kept with them, so the setup counts as one from an unknown account.
-        if !self.device.has_receiver(from, sid)? {
-            for packet in self.device.waiting_setups(from, sid)? {
-                let Some((header, sealed)) = Packet::decode(&packet)?.setup else { continue };
-                match self.accept_setup(from, (header, sealed), b"", false, now, &mut Vec::new()) {
-                    Ok(_) | Err(Error::Waiting) => break,
-                    Err(Error::Rejected) => {}
-                    Err(error) => return Err(error),
-                }
+        if self.device.has_receiver(from, sid)? {
+            return Ok(());
+        }
+        for packet in self.device.waiting_setups(from, sid)? {
+            let Some((header, sealed)) = Packet::decode(&packet)?.setup else { continue };
+            match self.accept_setup(from, (header, sealed), b"", false, now, &mut Vec::new()) {
+                Ok(_) | Err(Error::Waiting) => break,
+                Err(Error::Rejected) => {}
+                Err(error) => return Err(error),
             }
         }
+        Ok(())
+    }
+
+    /// Tries the detached packets kept for a session again, oldest first, and returns what
+    /// each one that could be processed brought. Call it with `retry` until neither brings
+    /// anything: a step in a detached packet may be what later messages wait for.
+    pub fn retry_detached(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<(Notice, Vec<Action>)>> {
+        self.retry_setup(from, sid, now)?;
+        let mut processed = Vec::new();
+        loop {
+            let mut progress = false;
+            for packet in self.device.waiting_detached(from, sid)? {
+                self.device.take_waiting(from, sid, &packet)?;
+                match self.receive_detached(from, &packet, now) {
+                    Ok(notice) => {
+                        processed.push(notice);
+                        progress = true;
+                    }
+                    // Kept again by `receive_detached`.
+                    Err(Error::Waiting) => {}
+                    Err(_) => progress = true,
+                }
+            }
+            if !progress {
+                return Ok(processed);
+            }
+        }
+    }
+
+    /// Tries the packets kept for a session again.
+    pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
+        self.retry_setup(from, sid, now)?;
         let keys = self.own_keys()?;
         let opened = self.device.retry(from, sid, &keys, now)?;
         for (_, _, incoming) in &opened {
@@ -1028,6 +1060,18 @@ impl Client {
     /// A packet that the service delivered on its own: a step, a control payload or a
     /// history key.
     pub fn receive_detached(&mut self, from: &Peer, packet: &[u8], now: u64) -> Result<(Notice, Vec<Action>)> {
+        match self.process_detached(from, packet, now) {
+            // The setup cannot be checked yet, or the packet needs one that has not arrived:
+            // it is kept, and `retry_detached` processes it later.
+            Err(Error::Waiting) => {
+                let delivery = Delivery { from, conversation_id: &[], message_id: &[0; 16], content_hash: &[0; 64], packet };
+                Err(self.device.hold(&delivery, now).err().unwrap_or(Error::Waiting))
+            }
+            other => other,
+        }
+    }
+
+    fn process_detached(&mut self, from: &Peer, packet: &[u8], now: u64) -> Result<(Notice, Vec<Action>)> {
         let mut actions = Vec::new();
         let parsed = Packet::decode(packet)?;
         self.listens_to(from, now)?;

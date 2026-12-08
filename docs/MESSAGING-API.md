@@ -54,8 +54,8 @@ Receiving:
 
 1. `receive` for each packet of the queue. The status `waiting` means the
    core kept the packet. After later packets of that sender, and once its
-   list has been fetched, call `retry` for each session `waitingSessions`
-   gives: the core keeps the packets across restarts, so the application
+   list has been fetched, call `retry` and then `retryDetached` for each
+   session `waitingSessions` gives, until neither brings anything: the core keeps the packets across restarts, so the application
    does not have to remember them. At most 4 sessions per sender device keep
    packets, each at most 64 of up to 64 KiB for 7 days; past that, `receive`
    answers `rejected`.
@@ -144,6 +144,7 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 126 forget | conversation, message, device | generation |
 | 127 receive deleted | device, content hash, packet, known account, time | generation, actions |
 | 128 waiting sessions | device, time | list of the first eight bytes of each session with packets kept |
+| 129 retry detached | device, first eight bytes of the packets, time | list of notice, extra, actions; generation |
 | 130 link code | time | code, generation |
 | 131 link offer | code, identity key, setup key, signature, time | device, packet, transcript, generation |
 | 132 link accept | device, offer, entries, setup key, signature, time | packet, digits, generation |
@@ -249,7 +250,8 @@ for (const item of await api.queue()) {
 for (const report of await api.acceptances()) await client.accepted(report.device, report.epoch);
 ```
 
-An item without a message identifier goes to `receiveDetached`; one marked
+An item without a message identifier goes to `receiveDetached`, which keeps
+it like a message packet when it has to wait; one marked
 as deleted goes to `receiveDeleted`.
 
 ### The driver

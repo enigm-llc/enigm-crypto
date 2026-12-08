@@ -98,12 +98,16 @@ test('packets the core kept are tried again after the application restarts', asy
   const alice = {accountId: bytes(1).subarray(0, 16), deviceId: bytes(2).subarray(0, 16)};
   const kept = bytes(7).subarray(0, 8);
   const retried: string[] = [];
+  const notices: string[] = [];
+  let detached = 0;
   const client = {
     receive: async () => ({generation: 2, actions: []}),
     read: async () => ({contentType: 1, sentAt: 0, body: new Uint8Array()}),
     state: async () => ({generation: 3}),
     waitingSessions: async (from: {accountId: Uint8Array}) => (from.accountId[0] === 1 ? [kept] : []),
     retry: async (_from: unknown, sid: Uint8Array) => { retried.push(Buffer.from(sid).toString('hex')); return []; },
+    // The kept packet is a detached one: it is processed once, then nothing is left.
+    retryDetached: async () => (detached++ === 0 ? [{notice: {kind: 'session-dropped'}, actions: []}] : []),
   };
   let delivered = false;
   const api = {
@@ -124,9 +128,12 @@ test('packets the core kept are tried again after the application restarts', asy
     save: async () => {},
     knows: async () => true,
     onMessage: async () => {},
+    onNotice: async (_from, notice) => { notices.push(notice.kind); },
   };
   const self = {accountId: bytes(9).subarray(0, 16), deviceId: bytes(8).subarray(0, 16)};
   const driver = new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, self, host);
   assert.equal(await driver.pump(), 1);
-  assert.deepEqual(retried, [Buffer.from(kept).toString('hex')]);
+  // Messages and detached packets are tried until neither brings anything.
+  assert.deepEqual(retried, [Buffer.from(kept).toString('hex'), Buffer.from(kept).toString('hex')]);
+  assert.deepEqual(notices, ['session-dropped']);
 });

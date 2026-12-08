@@ -591,6 +591,35 @@ impl Device {
         Ok(index.0.into_iter().filter(|(_, newest)| now.saturating_sub(*newest) < WAITING_LIFETIME).map(|(sid, _)| sid).collect())
     }
 
+    /// Takes a packet out of those kept for a session.
+    pub fn take_waiting(&mut self, from: &Peer, sid: &[u8], packet: &[u8]) -> Result<u64> {
+        if sid.len() < 8 {
+            return Err(Error::Input);
+        }
+        let session = from.session(sid);
+        let mut rest = Waiting::decode(self.store.get(WAITING, &session)?.as_deref().map(|record| &record[..]))?;
+        rest.0.retain(|entry| entry.packet != packet);
+        let mut batch = Batch::new();
+        if rest.0.is_empty() {
+            batch.delete(WAITING, &session);
+            let mut index = WaitingOf::decode(self.store.get(WAITING_OF, &from.name())?.as_deref().map(|record| &record[..]))?;
+            index.0.retain(|(other, _)| other[..] != sid[..8]);
+            index.stage(&mut batch, from);
+        } else {
+            batch.put(WAITING, &session, &rest.encode());
+        }
+        self.store.commit(batch)
+    }
+
+    /// Detached packets kept for a session, oldest first.
+    pub fn waiting_detached(&self, from: &Peer, sid: &[u8]) -> Result<Vec<Vec<u8>>> {
+        if sid.len() < 8 {
+            return Err(Error::Input);
+        }
+        let waiting = Waiting::decode(self.store.get(WAITING, &from.session(sid))?.as_deref().map(|record| &record[..]))?;
+        Ok(waiting.0.into_iter().map(|held| held.packet).filter(|packet| Packet::decode(packet).is_ok_and(|packet| packet.detached)).collect())
+    }
+
     /// Packets kept for a session that carry its setup.
     pub fn waiting_setups(&self, from: &Peer, sid: &[u8]) -> Result<Vec<Vec<u8>>> {
         if sid.len() < 8 {
@@ -612,19 +641,12 @@ impl Device {
             let waiting = Waiting::decode(self.store.get(WAITING, &session)?.as_deref().map(|record| &record[..]))?;
             let mut progress = false;
             for held in &waiting.0 {
-                // Take the packet out first, so that a packet that waits again is stored once.
-                let mut rest = Waiting::decode(self.store.get(WAITING, &session)?.as_deref().map(|record| &record[..]))?;
-                rest.0.retain(|entry| entry.packet != held.packet);
-                let mut batch = Batch::new();
-                if rest.0.is_empty() {
-                    batch.delete(WAITING, &session);
-                    let mut index = WaitingOf::decode(self.store.get(WAITING_OF, &from.name())?.as_deref().map(|record| &record[..]))?;
-                    index.0.retain(|(other, _)| other[..] != sid[..8]);
-                    index.stage(&mut batch, from);
-                } else {
-                    batch.put(WAITING, &session, &rest.encode());
+                // Detached packets are tried by the client, which acts on what they carry.
+                if Packet::decode(&held.packet).is_ok_and(|packet| packet.detached) {
+                    continue;
                 }
-                self.store.commit(batch)?;
+                // Take the packet out first, so that a packet that waits again is stored once.
+                self.take_waiting(from, sid, &held.packet)?;
                 let delivery = Delivery { from, conversation_id: &held.conversation_id, message_id: &held.message_id, content_hash: &held.content_hash, packet: &held.packet };
                 match self.receive(&delivery, keys, now) {
                     Ok(incoming) => {

@@ -176,12 +176,23 @@ export class MessagingDriver {
   /** Tries the packets the core keeps for a peer: it knows them across restarts, this driver does not. */
   private async retry(from: Peer): Promise<void> {
     for (const sid of await this.client.waitingSessions(from, this.host.now())) {
-      const retried = await this.client.retry(from, sid, this.host.now());
-      await this.host.saveGeneration((await this.client.state()).generation);
-      for (const message of retried) {
-        // The packet was acknowledged when it was kept; its capsule goes up now.
-        if (message.capsule) await this.api.putCapsule(message.messageId, message.capsule);
-        await this.open({conversationId: message.conversationId, messageId: message.messageId, from}, true);
+      // A detached packet may carry the step later messages wait for, and the reverse: go on
+      // until neither brings anything.
+      for (;;) {
+        const retried = await this.client.retry(from, sid, this.host.now());
+        await this.host.saveGeneration((await this.client.state()).generation);
+        for (const message of retried) {
+          // The packet was acknowledged when it was kept; its capsule goes up now.
+          if (message.capsule) await this.api.putCapsule(message.messageId, message.capsule);
+          await this.open({conversationId: message.conversationId, messageId: message.messageId, from}, true);
+        }
+        const processed = await this.client.retryDetached(from, sid, this.host.now());
+        await this.host.saveGeneration((await this.client.state()).generation);
+        for (const {notice, actions} of processed) {
+          await this.host.onNotice?.(from, notice);
+          await this.act(actions);
+        }
+        if (!retried.length && !processed.length) break;
       }
     }
   }

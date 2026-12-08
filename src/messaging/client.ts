@@ -34,6 +34,17 @@ function toPackets(field: Bytes): Packet[] {
   });
 }
 
+function toNotice(code: Bytes, extra: Bytes): Notice {
+  switch (toNumber(code)) {
+    case 1: return {kind: 'session-dropped'};
+    case 2: return {kind: 'link-offer'};
+    case 3: return {kind: 'link-accept', offerTranscript: extra};
+    case 4: return {kind: 'history-key'};
+    case 5: return {kind: 'verified'};
+    default: return {kind: 'nothing'};
+  }
+}
+
 function toActions(field: Bytes): Action[] {
   return unframe(field).map((item): Action => {
     const parts = unframe(item);
@@ -374,14 +385,19 @@ export class MessagingClient extends Verifier {
   /** A packet that belongs to no message. */
   async receiveDetached(from: Peer, packet: Bytes, now: number): Promise<{notice: Notice; actions: Action[]; generation: number}> {
     const parts = await this.run(Op.receiveDetached, [...peerFields(from), packet, number(now)]);
-    const code = toNumber(at(parts, 0));
-    const notice: Notice =
-      code === 1 ? {kind: 'session-dropped'} :
-      code === 2 ? {kind: 'link-offer'} :
-      code === 3 ? {kind: 'link-accept', offerTranscript: at(parts, 1)} :
-      code === 4 ? {kind: 'history-key'} :
-      code === 5 ? {kind: 'verified'} : {kind: 'nothing'};
-    return {notice, actions: toActions(at(parts, 2)), generation: toNumber(at(parts, 3))};
+    return {notice: toNotice(at(parts, 0), at(parts, 1)), actions: toActions(at(parts, 2)), generation: toNumber(at(parts, 3))};
+  }
+
+  /**
+   * Processes the detached packets kept for a session, oldest first. Call it with `retry`
+   * until neither brings anything: a step in a detached packet may be what later messages wait for.
+   */
+  async retryDetached(from: Peer, sid: Bytes, now: number): Promise<{notice: Notice; actions: Action[]}[]> {
+    const parts = await this.run(Op.retryDetached, [...peerFields(from), sid, number(now)]);
+    return unframe(at(parts, 0)).map(item => {
+      const fields = unframe(item);
+      return {notice: toNotice(at(fields, 0), at(fields, 1)), actions: toActions(at(fields, 2))};
+    });
   }
 
   /** Sessions of a peer whose packets the core keeps waiting, by the first eight bytes of their identifier. */

@@ -157,6 +157,7 @@ export const Op = {
   forget: 126,
   receiveDeleted: 127,
   waitingSessions: 128,
+  retryDetached: 129,
   linkCode: 130,
   linkOffer: 131,
   linkAccept: 132,
