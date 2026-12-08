@@ -48,7 +48,7 @@ These controls cannot be established by package source alone:
 
 Trusted publishing requires Node >=22.14 and npm >=11.5.1. The staged flow additionally requires
 npm >=11.15.0. The staging workflow selects Node 24.20.0 and verifies availability of the stage
-command. Library consumer support remains Node >=20.19; release tooling has a different floor.
+command. Library consumer support is Node >=22.12; release tooling has a different floor.
 Configure the trusted publisher shortly before the first release: npm currently expires unused
 new publisher configurations after two days.
 

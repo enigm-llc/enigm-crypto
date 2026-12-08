@@ -5,7 +5,7 @@ to validate than broad refactors.
 
 ## Development workflow
 
-1. Install Node.js 20.19 or newer and run `npm ci --ignore-scripts`.
+1. Install Node.js 22.12 or newer and run `npm ci --ignore-scripts`.
 2. Add tests for every changed success and failure condition.
 3. Run `npm audit --audit-level=high` and `npm audit signatures`.
 4. Run `npm run check`, `npm test`, `npm run examples`, `npm run test:runtime`,
