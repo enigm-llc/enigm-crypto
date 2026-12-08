@@ -51,7 +51,7 @@ GitHub provenance against the intended repository and commit:
 npm install ./enigm-crypto-1.0.1.tgz
 ```
 
-Node.js 20.19 or newer is supported. Browser and React Native runtimes must provide OS-backed
+Node.js 22.12 or newer is supported. Browser and React Native runtimes must provide OS-backed
 entropy, including `crypto.getRandomValues` for curve scalar blinding even when an explicit
 `RandomSource` is supplied. See [React Native](docs/REACT-NATIVE.md). The compiled imports
 need no `TextEncoder`, `TextDecoder` or `Buffer` and install no global text polyfills.

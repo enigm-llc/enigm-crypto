@@ -141,7 +141,7 @@
     "test:jsi-bridge": "bash scripts/test-jsi-bridge.sh"
   },
   "engines": {
-    "node": ">=20.19.0"
+    "node": ">=22.12.0"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",

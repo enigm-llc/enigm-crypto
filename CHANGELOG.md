@@ -13,6 +13,8 @@ producers must regenerate them and include `eventPayloadCommitment` and each
 `parentEventPayloadCommitment`. Attachments default to an 8 MiB limit (previously 50 MiB); hosts
 that need larger files pass `maximumPlaintextBytes` explicitly (up to 128 MiB). Message key packets
 now carry account-scoped `a1-` session ids, which earlier clients cannot read: deploy readers first.
+Node.js 22.12 or newer is required (previously 20.19): Node.js 20 no longer receives security
+fixes.
 
 - Add EC-PQAI, the post-quantum messaging protocol (`docs/EC-PQAI.md`): a Rust core with an
   encrypted device store, sessions set up with X25519, ML-KEM-1024 and FrodoKEM and stepped with
