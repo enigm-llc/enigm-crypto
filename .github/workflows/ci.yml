@@ -82,5 +82,76 @@ jobs:
       - run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
       - name: JSI bridge in Hermes (sanitized)
         run: bash scripts/test-jsi-bridge.sh
+      - name: EC-PQAI JSI binding in Hermes (sanitized)
+        run: bash scripts/test-jsi-binding.sh
       - name: Native build ignores ambient Cargo configuration
         run: bash scripts/test-native-build-isolation.sh
+
+  core:
+    # The messaging core: its own tests, the reference implementation it must agree with, the
+    # build for WebAssembly, and the TypeScript layer run against the real core.
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20.19.0
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: rustup toolchain install 1.99.0 --profile minimal --component clippy --target wasm32-unknown-unknown
+      - run: >-
+          python3 -m pip install --only-binary :all: --require-hashes -r reference/requirements.txt
+      - run: python3 -m unittest discover -s tests -t .
+        working-directory: reference
+      - run: python3 generate_vectors.py --check
+        working-directory: reference
+      - run: sudo apt-get install -y --no-install-recommends clang llvm libc6-dev-arm64-cross
+      - run: bash scripts/check-constant-time.sh
+      - run: cargo +1.99.0 clippy --manifest-path core/Cargo.toml --release --locked --all-targets -- -D warnings
+      - run: cargo +1.99.0 test --manifest-path core/Cargo.toml --release --locked
+      - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --example bridge
+      - name: WebAssembly core (the release build script)
+        run: bash scripts/build-wasm-core.sh
+      - name: Build the package (the ceremony tool runs against it)
+        run: npm run build
+      - name: Messaging layer against the real core, no test skipped
+        shell: bash
+        run: |
+          node --import tsx --test --test-reporter=tap test/messaging.test.ts | tee messaging.tap
+          grep -qx '# skipped 0' messaging.tap
+      - name: Audit Rust dependencies
+        run: |
+          cargo +1.99.0 install cargo-audit --version 0.23.0 --locked
+          cargo +1.99.0 audit --file core/Cargo.lock
+
+  android-core:
+    # The release build of the EC-PQAI core for the four Android ABIs, with the pinned NDK.
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NDK_VERSION: 27.1.12297006
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+      - name: Install the pinned NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - run: bash scripts/build-android-core.sh
+      - name: Every ABI built, with segments aligned for 16 KB pages
+        run: |
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            lib="android/src/main/jniLibs/$abi/libecpqai_core.so"
+            test -s "$lib"
+            "$readelf" -lW "$lib" | awk '$1 == "LOAD" { n++; if ($NF != "0x4000") bad = 1 } END { exit (n == 0 || bad) }'
+          done

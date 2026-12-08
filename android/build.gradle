@@ -1,0 +1,69 @@
+// Android module of @enigm/crypto: the EC-PQAI core as a JSI binding. Autolinked.
+// Requires the New Architecture; scripts/build-android-core.sh builds the core into
+// src/main/jniLibs in the release workflow, before the package is published.
+
+def safeExtGet(name, fallback) {
+  return rootProject.ext.has(name) ? rootProject.ext.get(name) : fallback
+}
+
+def architectures() {
+  def value = rootProject.findProperty("reactNativeArchitectures")
+  return value ? value.split(",").collect { it.trim() } : ["armeabi-v7a", "arm64-v8a", "x86", "x86_64"]
+}
+
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+android {
+  namespace "io.enigm.crypto"
+  compileSdkVersion safeExtGet("compileSdkVersion", 35)
+  if (rootProject.ext.has("ndkVersion")) {
+    ndkVersion rootProject.ext.get("ndkVersion")
+  }
+
+  defaultConfig {
+    minSdkVersion safeExtGet("minSdkVersion", 24)
+    consumerProguardFiles "proguard-rules.pro"
+    externalNativeBuild {
+      cmake {
+        cppFlags "-fexceptions", "-frtti"
+        arguments "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+        abiFilters(*architectures())
+      }
+    }
+  }
+
+  externalNativeBuild {
+    cmake {
+      path "CMakeLists.txt"
+    }
+  }
+
+  buildFeatures {
+    prefab true
+  }
+
+  // These come from React Native; the application packages them once.
+  packagingOptions {
+    excludes += [
+      "**/libc++_shared.so",
+      "**/libfbjni.so",
+      "**/libjsi.so",
+      "**/libreactnative.so",
+    ]
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  kotlinOptions {
+    jvmTarget = "17"
+  }
+}
+
+dependencies {
+  implementation "com.facebook.react:react-android"
+}

@@ -126,11 +126,21 @@ Once approved, verify installation from the registry and the `latest` dist-tag i
 If staging is wrong, reject it rather than approving and attempting to replace an immutable
 published version. A wrong public release requires a new version and an appropriate advisory.
 
-## iOS native framework
+## Native binaries
 
-`ios/EnigmCryptoNative.xcframework` is a build output, never committed. The release workflow builds
-it in the `ios-native` job (macOS, pinned Rust 1.99.0) after the shared JS→Rust vectors pass, then
-the packing job downloads it and refuses to pack without it, so the attested tarball always contains
-the reviewed native engine. The staging workflow consumes that protected tarball without rebuilding
-the framework. A tarball without the framework still works (the library falls back to its JavaScript
-engine) but must not be published.
+The native binaries are build outputs, never committed and never built on the installing machine.
+The release workflow builds each of them from the tagged commit with pinned Rust 1.99.0, through
+`scripts/lib/isolated-cargo.sh` (no ambient Cargo environment or config):
+
+| Binary | Job | Source |
+| --- | --- | --- |
+| `ios/EnigmCryptoNative.xcframework` | `ios-native` (macOS), after the shared JS→Rust vectors pass | `native/` |
+| `ios/EcpqaiCore.xcframework` | `ios-native` (macOS) | `core/` |
+| `wasm/ecpqai-verify.wasm` | `wasm-core` | `core/`, feature `frodo` |
+| `android/src/main/jniLibs/<abi>/libecpqai_core.so` (four ABIs) | `android-core`, NDK 27.1.12297006 | `core/` |
+
+The packing job downloads them and runs `release:check` with `ENIGM_REQUIRE_NATIVE_ARTIFACTS=1`,
+which refuses a tarball missing any file listed in `scripts/native-artifacts.mjs`, so the attested
+tarball always contains the reviewed native code. The staging workflow consumes that protected
+tarball without rebuilding anything. Outside a release the check only warns. CI builds the same
+binaries on every pull request (`jsi-bridge`, `core` and `android-core` jobs).

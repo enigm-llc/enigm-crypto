@@ -99,3 +99,40 @@ acceptance. Verify cold startup, native entropy, secure persistence, delayed mes
 history/recovery, account isolation, and image/audio/video/document behavior on each supported
 platform. Remove application compatibility shims only after all dependencies and device paths
 are verified. The iOS native engine is optional for correctness; Android ships no native module yet.
+
+## Messaging core
+
+Messaging (`@enigm/crypto/messaging`) runs in a second native library, built
+from `core/`. Its binding is `cpp/EcpqaiJsi.cpp`, shared by both platforms,
+and installs `globalThis.__ecpqai`; `nativeBridge()` in the library requests
+the `Ecpqai` module and wraps it. Unlike the primitive engine there is no
+JavaScript fallback: without the native core, messaging is refused.
+
+The module needs the New Architecture. Bundlers that do not read the exports
+map of the package (Metro before 0.79 by default) resolve
+`@enigm/crypto/messaging` through `messaging/package.json`. The messaging
+layer uses no `TextDecoder`, `Buffer` or Node module, none of which Hermes
+has.
+
+Calls copy their input, run on a worker thread of the binding in the order
+they were made, and answer on the JavaScript thread.
+
+| Platform | State |
+| --- | --- |
+| iOS | Built and checked on macOS with Xcode 26 and React Native 0.77: `scripts/build-ios-core.sh` produces `EcpqaiCore.xcframework` for device and simulator; `cpp/EcpqaiJsi.cpp` and `ios/Ecpqai.mm` compile without warnings; `scripts/test-jsi-binding.sh` runs the binding in Hermes with the address and undefined-behaviour sanitizers, in CI and before every release, including tearing the runtime down with calls in flight and refusing non-finite or fractional bounds; the tests of the core pass on macOS and inside the iOS simulator. A release build of a bare React Native 0.77 app with the pod linked ran `examples/react-native-check` in the iOS 18.6 simulator: session setup 5 ms, send 2 ms. A release build of the same app, React Native 0.77.3 with the pod linked through CocoaPods, ran `examples/react-native-check` (`check.js` and `state-check.js`) on an iPhone 17 Pro Max with iOS 27.2.1: session setup 2 ms, send under 1 ms; the device state checks (checkpoint anchored by the driver, a newer list reported by a deleted message and kept across a reopened store, remaining packets only to verified devices, a repeated removal) passed. |
+| Android | Built and run with React Native 0.77 (New Architecture, Hermes, NDK 27.1): `scripts/build-android-core.sh` builds `libecpqai_core.so` for arm64-v8a, armeabi-v7a, x86_64 and x86 into `android/src/main/jniLibs` (the release workflow builds them; packages carry them prebuilt), about 3 MB each, with segments aligned to 16 KB and only the C interface exported; the module in `android/` is autolinked and its `libecpqai.so` exports `JNI_OnLoad` alone. A release build of a bare app with the module ran `examples/react-native-check` on x86_64 emulators with Android 15 and with Android 16 and 16 KB pages: a service made of library calls, two accounts in two stores, a message from one to the other, a store reopened and a wrong storage key refused. Not done yet: a run on a physical arm64 phone. |
+
+Both platforms were also run against a service: `examples/react-native-check/service-check.js`
+on an Android 15 emulator and in an iOS 18.6 simulator at the same time, each with its own
+account, through the HTTP API of the service with a PostgreSQL store. Each learnt the other
+from the transparency log, and a message went in each direction (`ServiceClient` carries the
+bytes; the application supplies the request and its authentication).
+
+Before either ships: build with the release toolchain, run the tests of
+`core/tests` on a device, and repeat the constant-time checks of the
+specification on the binary that ships. `scripts/check-constant-time.sh`
+checks the selection at the end of FrodoKEM decapsulation; with Apple's
+compiler for iOS it finds no conditional select in the vendored code at any
+optimisation level, and finds them when the barrier is taken out. A
+statistical timing test on an Apple M2 shows no difference between valid
+and invalid ciphertexts.
