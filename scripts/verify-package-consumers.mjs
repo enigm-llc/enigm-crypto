@@ -19,11 +19,18 @@ if (!npmCli) throw new Error('npm CLI not found; run this check through npm run 
 const tarExecutable = process.platform === 'win32'
  ? join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'tar.exe')
  : '/usr/bin/tar';
+// Runtime packages of the lock (not development-only), with the integrity the repository pins.
+const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));
+const runtimePackages = Object.entries(lock.packages)
+ .filter(([path, entry]) => path.startsWith('node_modules/') && !entry.dev)
+ .map(([path, entry]) => ({ name: path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length), version: entry.version, integrity: entry.integrity }));
+assert(runtimePackages.length > 0 && runtimePackages.every(entry => entry.version && entry.integrity), 'Lock runtime packages need versions and integrity');
 const temporary=await mkdtemp(join(tmpdir(),'enigm-consumer-'));
 const tsxLoader = createRequire(import.meta.url).resolve('tsx');
-// Resolve relative npm cache configuration before changing the consumer cwd.
+// The installing consumer gets its own npm cache, seeded below with exactly the runtime packages
+// of the lock, so the offline install does not depend on what any earlier run left in a cache.
 const consumerEnv = { ...process.env };
-if (consumerEnv.npm_config_cache) consumerEnv.npm_config_cache = resolve(consumerEnv.npm_config_cache);
+consumerEnv.npm_config_cache = join(temporary, 'npm-cache');
 try {
  execFileSync(process.execPath,[npmCli,'pack','--ignore-scripts','--pack-destination',temporary],{stdio:'pipe'});
  const tarball=(await readdir(temporary)).find(name=>name.endsWith('.tgz'));
@@ -48,9 +55,25 @@ try {
  const consumer = join(temporary, 'npm-installed');
  await mkdir(consumer);
  await writeFile(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+ // The only network access: the runtime packages at their locked versions, into the empty cache.
+ for (const entry of runtimePackages) {
+  execFileSync(process.execPath, [npmCli, 'cache', 'add', `${entry.name}@${entry.version}`], { cwd: consumer, env: consumerEnv, stdio: 'inherit' });
+ }
  execFileSync(process.execPath, [npmCli, 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(temporary, tarball)], {
   cwd: consumer, env: consumerEnv, stdio: 'inherit',
  });
+ // Every package the consumer installed, apart from the SDK itself, is a locked runtime package
+ // with the repository's integrity.
+ const installedLock = JSON.parse(await readFile(join(consumer, 'package-lock.json'), 'utf8'));
+ const installedPackages = Object.entries(installedLock.packages)
+  .filter(([path]) => path.startsWith('node_modules/') && path !== 'node_modules/@enigm/crypto');
+ assert(installedPackages.length > 0, 'The consumer installed no dependencies');
+ for (const [path, entry] of installedPackages) {
+  const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+  const locked = runtimePackages.find(candidate => candidate.name === name && candidate.version === entry.version);
+  assert(locked, `Consumer installed a package the lock does not pin: ${name}@${entry.version}`);
+  assert.equal(entry.integrity, locked.integrity, `Installed integrity differs from the lock: ${name}`);
+ }
  const consumerPackage = join(consumer, 'node_modules/@enigm/crypto');
  const manifest = JSON.parse(await readFile(join(consumerPackage, 'package.json'), 'utf8'));
  await Promise.all(Object.entries(manifest.dependencies ?? {}).map(async ([name, version]) => {
