@@ -5,8 +5,9 @@ cryptography, with a portable messaging SDK. It runs through public ESM, CommonJ
 React Native entry points. It provides no built-in network transport, platform storage,
 UI, analytics or telemetry. Host-supplied adapters control persistence and network requests.
 
-**Status:** development in progress; `1.0.0` is the planned first final release and is not yet
-published or approved for production. It has not completed an independent
+**Status:** `1.0.1` is the next planned release and is not yet published to npm or approved for
+production. `1.0.0` exists only as a GitHub release, was never published to npm and is unsupported
+(see the [changelog](CHANGELOG.md)). The library has not completed an independent
 cryptographic audit and is not a FIPS 140-3 validated module. The message SDK encrypts content
 but exposes participant/routing metadata; it is **not a server-blind anonymous messaging
 protocol**. Read [Security](SECURITY.md), [Privacy](docs/PRIVACY.md) and the
@@ -24,7 +25,7 @@ Before that release, install a reviewed release tarball after verifying its chec
 GitHub provenance against the intended repository and commit:
 
 ```sh
-npm install ./enigm-crypto-1.0.0.tgz
+npm install ./enigm-crypto-1.0.1.tgz
 ```
 
 Node.js 20.19 or newer is supported. Browser and React Native runtimes must provide OS-backed
@@ -96,9 +97,10 @@ formats. The host supplies secure storage, device-key lifecycle, native entropy,
 transport and trusted transparency configuration through [explicit adapters](docs/ADAPTERS.md).
 
 See [SDK integration](docs/SDK.md) for factory inputs, message flow, limits, recovery and
-migration. The executable [message example](examples/messages.ts) demonstrates a new and
-an established session with simulated, out-of-band trust. It does not replace complete
-recipient transparency verification.
+migration. The message client requires a key-transparency verifier and refuses to start a session
+with a recipient whose identity proof does not verify with fresh witness quorum. The executable
+[message example](examples/messages.ts) demonstrates a new and an established session against a
+simulated in-process log and witness; production proofs come from an authenticated transparency service.
 
 For files, send the returned file key inside an authenticated encrypted message:
 
@@ -114,7 +116,10 @@ preserve UTF-8 base64 inside the encrypted payload; this is not a streaming file
 
 ## Security and integration boundaries
 
-- Verify public keys against account/device ownership and a complete witnessed transparency proof.
+- Supply each new recipient's complete witnessed transparency proof; the message SDK verifies it before
+  sealing and rejects missing, stale or mismatched proofs.
+- Run the shipped [adapter conformance checks](docs/ADAPTERS.md#adapter-conformance) on device and keep
+  backup-restore, crash and cross-process evidence before enabling messaging.
 - Keep private identities, prekeys, session and recovery state in account/device-scoped secure storage.
 - Implement idempotent per-session one-time-key claims and retain their tombstones for delayed retries.
 - Serialize complete receive operations in addition to the SDK's durable pending-consumption journal.

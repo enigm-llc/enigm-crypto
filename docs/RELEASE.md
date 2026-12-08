@@ -2,8 +2,9 @@
 
 ## Release policy
 
-`1.0.0` is the planned first final release, distributed under Apache-2.0 with bundled Noble MIT
-notices. It remains unreleased while development and validation are incomplete. The public npm
+Releases are distributed under Apache-2.0 with bundled Noble MIT notices. `1.0.0` was tagged with a
+GitHub release only and is superseded; `1.0.1` is the next planned release and remains unreleased
+while validation is incomplete. A published tag is never moved or reused: fixes ship as a new version. The public npm
 registry is `https://registry.npmjs.org`; final releases use the `latest` dist-tag. The workflows
 reject prerelease versions and versions below 1.0.0.
 
@@ -74,13 +75,23 @@ npm run release:check
 npm run pack:verify
 npm run --silent sbom > enigm-crypto.cdx.json
 npm pack --dry-run
-node scripts/verify-release.mjs --tag v1.0.0
+node scripts/verify-release.mjs --tag v1.0.1
+# Native engine and iOS bridge (macOS, Rust 1.99.0):
+npm run test:native
+npm run test:bridge
+npm run test:jsi-bridge
+bash scripts/test-native-build-isolation.sh
+cargo +1.99.0 install cargo-audit --version 0.23.0 --locked
+cargo +1.99.0 audit --file native/Cargo.lock
 ```
 
 `test:package` checks the tarball's ESM/CJS/React Native imports, modular exports, TypeScript
 consumer declarations, real offline npm installation and shipped examples. `release:check`
 checks manifest/lock identity, public file allowlist, documentation links/content and bundled
-licenses. `pack:verify` performs two clean output rebuilds under the same locked toolchain and
+licenses. Private names that must never ship are not stored in this repository: the
+`ENIGM_PRIVATE_MARKERS` repository secret (comma-separated) supplies them, and the release and
+publish workflows set `ENIGM_REQUIRE_PRIVATE_MARKERS=1` so a missing secret fails the release
+instead of skipping the check. `pack:verify` performs two clean output rebuilds under the same locked toolchain and
 compares tarball SHA-256 values; it does not prove equivalence across arbitrary toolchains.
 
 Only public docs, examples, source, compiled code/declarations and licenses may ship. Internal

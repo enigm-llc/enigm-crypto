@@ -45,6 +45,43 @@ retains a bounded copy of completed key/claim identifiers to reject reuse before
 is committed. Last-resort bundles are not consumed.
 Serialize complete receive operations by local account as an additional host-side control.
 
+## Adapter conformance
+
+Before enabling messaging, run the shipped checks against the production adapters, on each target
+device and OS version, from the app's own test build, using a disposable account and namespace:
+
+```ts
+import {
+  verifySecureStateStoreConformance, verifyDeviceKeyStoreConformance,
+} from '@enigm/crypto/sdk';
+
+await verifySecureStateStoreConformance(secureStore, { namespace: 'enigm-conformance' });
+await verifyDeviceKeyStoreConformance(deviceKeys, { accountId: 'enigm-conformance' });
+```
+
+They reject with `AdapterConformanceError` (whose `report` lists every failed check) when records
+are lost, truncated or merged, `exclusive` lets operations for one account overlap or loses
+read-modify-write updates, a failed operation keeps the lock, wiping any private key of one load
+(identity or bundle, as the SDK does after use) changes another load or the stored keys,
+`consumeForSession` accepts a key without a matching reservation, or session claims are not
+idempotent and exclusive. The device
+check claims and consumes one one-time key of that account.
+
+These checks run in one process and cannot prove the remaining properties. Verify them on device
+and keep the evidence with each release:
+
+- **Crash atomicity:** terminate the app (and power-cycle the device) repeatedly while it writes
+  large session records; every record afterwards must parse and equal either the old or new value.
+- **Cross-process locking:** when an extension (notification service, share extension) shares the
+  records, run conflicting operations from both processes and confirm `exclusive` serializes them.
+- **Backup and restore:** session, trust and key records must not be restored onto a device from a
+  backup or another device, which would roll back ratchets and transparency checkpoints. On iOS use
+  Keychain items with a `…ThisDeviceOnly` accessibility class (or files excluded from backup and
+  protected with complete file protection); on Android exclude them from Auto Backup and device
+  transfer. After a restore, the app must re-establish sessions and trust explicitly.
+- **No duplicates after a crash:** interrupt receives between decrypt and acknowledgement and confirm
+  each delivery is processed once and no one-time key is used by two sessions.
+
 ## Transparency and transport
 
 Pin a trusted base64 Ed25519 log key, checkpoint origin, named witness keys and quorum.
@@ -53,7 +90,7 @@ validates sizes, hashes, canonical encodings and the proof before accepting adva
 The host network adapter must bound response size before parsing, enforce a timeout,
 authenticate transport and honor cancellation. The library accepts an already-parsed value
 and cannot impose network response limits. No URL, authorization token or backend client is
-embedded in the SDK. Applications must verify the full identity proof before establishing trust.
+embedded in the SDK. The message SDK verifies the full identity proof before establishing a session.
 
 ## Input limits and identifiers
 
@@ -97,10 +134,20 @@ between supplied checkpoints, not that a checkpoint is globally latest.
 
 ### Required current witness evidence
 
-Pass `requireFreshWitnesses: true` to `verifyIdentity` before authorizing a new send or membership
-change. This requires a positive witness quorum and rejects stale prior-trust continuity before
+`createEnigmMessageClient` requires a `transparency` verifier whose `logPublicKey` equals the
+client's. Before sealing any new device session, `encryptMessage` calls `verifyIdentity` with
+`requireFreshWitnesses: true` on the target's `transparencyProof`, binding `identityKeyId` to the
+target's `userId` and `deviceId`; the sealed identity must then carry exactly that key id and sign
+the prekey bundle. A target without a proof, a stale or quorumless proof, or a proof for another
+account, device or key is rejected before any session state is written. Established sessions keep
+the identity verified at bootstrap and need no new proof.
+
+Call `verifyIdentity` with `requireFreshWitnesses: true` yourself before other membership changes.
+This requires a positive witness quorum and rejects stale prior-trust continuity before
 persisting a checkpoint. Configure at most 15 witnesses. A zero quorum is only a development policy
-and cannot satisfy this stricter operation. Fresh evidence still does not prove a globally latest head.
+and cannot satisfy this stricter operation. Fresh evidence still does not prove a globally latest head:
+obtain proofs from an authenticated transparency service and treat witness freshness as the bound on
+how stale an accepted head can be.
 
 ### Buffered attachment bounds
 

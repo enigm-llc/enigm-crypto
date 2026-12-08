@@ -21,13 +21,26 @@ import type {
 } from "./session-state.js";
 import type { createEnigmDeviceClient } from "./device-keys.js";
 import { verifyEnigmIdentityBinding } from "./identity-binding.js";
+import type { EnigmTransparencyProof } from "./transparency-types.js";
+import type { createEnigmTransparencyVerifier } from "./transparency.js";
 export type MessageDeviceTargetEnigmV2 = {
   userId: string;
   deviceId: string;
+  /** Required with encodedBundle, identityKeyId and transparencyProof to start a new session. */
   encodedIdentity?: string;
   encodedBundle?: string;
   identityKeyId?: string;
+  /**
+   * Key-transparency proof that `identityKeyId` is the ACTIVE identity of `userId`/`deviceId`.
+   * New sessions are refused without it; it is verified with fresh witness quorum.
+   */
+  transparencyProof?: EnigmTransparencyProof;
 };
+/** The transparency verifier a message client uses before trusting a new recipient identity. */
+export type MessageTransparencyVerifierEnigmV2 = Pick<
+  ReturnType<typeof createEnigmTransparencyVerifier>,
+  "logPublicKey" | "verifyIdentity"
+>;
 
 export type MessageKeyPacketEnigmV2 = {
   version: 2;
@@ -63,17 +76,73 @@ type DecryptMessageInputEnigmV2 = {
   encrypted: EncryptedMessageEnigmV2;
 };
 
+/** Copies a recipient target, including its transparency proof, into data the client owns. */
+const snapshotTarget = (target: MessageDeviceTargetEnigmV2): MessageDeviceTargetEnigmV2 => {
+  const { userId, deviceId, encodedIdentity, encodedBundle, identityKeyId, transparencyProof } = target;
+  return {
+    userId,
+    deviceId,
+    ...(encodedIdentity === undefined ? {} : { encodedIdentity }),
+    ...(encodedBundle === undefined ? {} : { encodedBundle }),
+    ...(identityKeyId === undefined ? {} : { identityKeyId }),
+    ...(transparencyProof === undefined
+      ? {}
+      : { transparencyProof: JSON.parse(JSON.stringify(transparencyProof)) as EnigmTransparencyProof }),
+  };
+};
+
+const snapshotEncryptInput = <
+  T extends {
+    accountId: string;
+    conversationId: string;
+    messageId: string;
+    senderDeviceId: string;
+    senderBinding: { identityKeyId: string; bindingSignature: string; accountCommitment: string; deviceCommitment: string };
+    plaintext: Uint8Array;
+    targets: readonly MessageDeviceTargetEnigmV2[];
+  },
+>(input: T, maximumMessageBytes: number) => {
+  const { accountId, conversationId, messageId, senderDeviceId, senderBinding, plaintext, targets } = input;
+  const { identityKeyId, bindingSignature, accountCommitment, deviceCommitment } = senderBinding;
+  if (plaintext.length > maximumMessageBytes) throw new Error("EnigmV2 message is too large.");
+  if (!Array.isArray(targets)) throw new Error("Invalid EnigmV2 message device target count.");
+  const count = targets.length;
+  if (count < 1 || count > 100) throw new Error("Invalid EnigmV2 message device target count.");
+  return {
+    accountId,
+    conversationId,
+    messageId,
+    senderDeviceId,
+    senderBinding: { identityKeyId, bindingSignature, accountCommitment, deviceCommitment },
+    plaintext,
+    targets: Array.from({ length: count }, (_, index) => snapshotTarget(targets[index]!)),
+  };
+};
+
 export const createEnigmMessageClient = (options: {
   randomSource: RandomSource;
   device: ReturnType<typeof createEnigmDeviceClient>;
   sessions: ReturnType<typeof createEnigmSessionClient>;
   logPublicKey: string;
+  /**
+   * Verifies recipient identities before any new session is sealed. Required: the SDK never
+   * encrypts to a directory-supplied identity that key transparency has not confirmed.
+   */
+  transparency: MessageTransparencyVerifierEnigmV2;
   /** Maximum message plaintext bytes, default 1 MiB; attachments have a separate API. */
   maximumMessageBytes?: number;
 }) => {
   const maximumMessageBytes = options.maximumMessageBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maximumMessageBytes) || maximumMessageBytes < 1 || maximumMessageBytes > 32 * 1024 * 1024)
     throw new Error("Invalid EnigmV2 message size limit.");
+  if (
+    !options.transparency ||
+    typeof options.transparency.verifyIdentity !== "function" ||
+    typeof options.logPublicKey !== "string" ||
+    options.transparency.logPublicKey !== options.logPublicKey
+  )
+    throw new Error("EnigmV2 message client requires a transparency verifier for its log key.");
+  const transparency = options.transparency;
   const b64 = encodeBase64;
   const bytes = (value: string, limit = maximumMessageBytes + 16) => decodeBase64(value, limit);
   const validateIdentifier = (value: string): void => {
@@ -250,7 +319,7 @@ export const createEnigmMessageClient = (options: {
           )
           .then((exists) => !exists);
 
-  const encryptMessageEnigmV2 = async (input: {
+  const encryptMessageEnigmV2 = async (callerInput: {
     accountId: string;
     conversationId: string;
     messageId: string;
@@ -264,10 +333,11 @@ export const createEnigmMessageClient = (options: {
     plaintext: Uint8Array;
     targets: readonly MessageDeviceTargetEnigmV2[];
   }): Promise<EncryptedMessageEnigmV2> => {
-    if (input.plaintext.length > maximumMessageBytes) throw new Error("EnigmV2 message is too large.");
-    if (input.targets.length < 1 || input.targets.length > 100) {
-      throw new Error("Invalid EnigmV2 message device target count.");
-    }
+    // Read every caller-owned field exactly once, before the first await. Verification, sealing,
+    // session addressing and packet attribution all use this snapshot, so mutating the input (or
+    // a getter returning different values) while a transparency check is pending cannot make the
+    // client verify one recipient identity and seal to another.
+    const input = snapshotEncryptInput(callerInput, maximumMessageBytes);
     const uniqueTargets = new Set(
       input.targets.map((target) => target.deviceId)
     );
@@ -312,6 +382,9 @@ export const createEnigmMessageClient = (options: {
         );
         let bootstrapEnvelope: string | undefined;
         if (target.deviceId === input.senderDeviceId) {
+          if (target.userId !== input.accountId) {
+            throw new Error("The EnigmV2 sender device must belong to the sending account.");
+          }
           const ownBundle = await options.device.publicLastResortBundleEncoded(
             input.accountId
           );
@@ -356,6 +429,25 @@ export const createEnigmMessageClient = (options: {
             throw new Error(
               "A EnigmV2 prekey is required to initialize the device session."
             );
+          }
+          if (!target.identityKeyId || !target.transparencyProof) {
+            throw new Error(
+              "A EnigmV2 transparency proof is required to initialize the device session."
+            );
+          }
+          // Bind the directory-supplied identity to userId/deviceId through the log, with fresh
+          // witness quorum, before any key material is sealed to it. sealSession then requires
+          // the encoded identity to carry exactly this identityKeyId and to sign the bundle.
+          const verified = await transparency.verifyIdentity({
+            accountId: input.accountId,
+            expectedAccountId: target.userId,
+            expectedDeviceId: target.deviceId,
+            identityKeyId: target.identityKeyId,
+            proof: target.transparencyProof,
+            requireFreshWitnesses: true,
+          });
+          if (!verified.quorumMet) {
+            throw new Error("EnigmV2 recipient identity lacks fresh witness quorum.");
           }
           rootKey = randomSource(32);
           bootstrapRoots.push(rootKey);

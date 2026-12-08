@@ -11,6 +11,8 @@ to validate than broad refactors.
 4. Run `npm run check`, `npm test`, `npm run examples`, `npm run test:runtime`,
    `npm run test:package`, `npm run release:check`, `npm run pack:verify` and
    `npm pack --dry-run`.
+   For native or bridge changes also run `npm run test:native`, `npm run test:bridge`,
+   `npm run test:jsi-bridge` (macOS) and `cargo audit --file native/Cargo.lock`.
 5. Explain any wire-format, transcript, suite or state-transition change in the pull request.
 6. Update `docs/PROTOCOL.md` when a protocol-visible value changes.
 

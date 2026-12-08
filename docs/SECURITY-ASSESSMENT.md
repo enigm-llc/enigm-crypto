@@ -1,4 +1,4 @@
-# Security assessment of the development candidate for the planned 1.0.0 release
+# Security assessment of the development candidate for the 1.0.x releases
 
 Assessment date: 2026-10-09. Scope: repository source, SDK state boundaries, documented protocol,
 locked dependencies, packed artifacts, public examples and release workflow. This is an engineering
@@ -34,6 +34,20 @@ require a configured `maximumMessageBytes`; the SDK accepts up to 32 MiB. Normal
 retain identical cryptographic transcripts and wire bytes. Do not reset keys/state to bypass these
 errors; migrate unsupported historical inputs through an explicitly reviewed policy.
 
+## Follow-up review of 1.0.0 (2026-12-05) and disposition in 1.0.1
+
+A second engineering review of the `1.0.0` commit (`83c32ab`) found one source-confirmed defect and
+several integration dependencies. Like the first review, it is not an independent cryptographic audit.
+
+| Finding | Disposition in 1.0.1 | Remaining boundary |
+| --- | --- | --- |
+| iOS JSI bridge accepted `NaN` view bounds, bypassing range checks before a native pointer was formed (undefined behaviour reachable from JavaScript in the same runtime) | Bounds must be finite, integral, non-negative and inside the real `ArrayBuffer`; all arguments are read before any pointer is resolved. Unit tests and a real-Hermes harness run under ASan/UBSan in CI and release gates; the harness reproduces the original defect as a UBSan abort | Exploitation was not attempted on a device; physical-device bridge acceptance remains part of release evidence |
+| Message SDK sealed new sessions to directory-supplied identities without a transparency proof, delegating that check to the host | `encryptMessage` requires and verifies a transparency proof with fresh witness quorum for every new recipient session; tests cover substitution of identity, key, account and device and stale or quorumless proofs | Freshness is bounded by the witness window, not a globally latest head; witness independence and an authenticated proof source are deployment obligations |
+| Atomicity, serialization, backup-restore and crash behaviour of host storage cannot be shown by the library | Shipped adapter conformance checks and documented on-device procedures | Results must be produced on each target device for each release |
+| `curve25519-dalek 5.0.0` (RUSTSEC-2026-0620, AVX-512 backend on x86_64) | Updated to 5.1.0; `cargo audit` gates CI and releases; the iOS build ignores ambient Cargo environment and refuses any Cargo config file that could change the backend | The shipped aarch64 iOS framework did not use the affected backend |
+| Private release markers were reconstructable from the public repository | Moved to a repository secret required by release workflows | Historical public references are outside the package and must be reviewed separately |
+| Status documents described an earlier candidate | Updated for `1.0.0` (GitHub release only, unsupported) and `1.0.1` | No certification or independent review is claimed |
+
 ## Review areas
 
 - Hybrid identities, signed prekeys, conventional and sender-sealed envelopes, version/suite/context binding.
@@ -48,7 +62,8 @@ errors; migrate unsupported historical inputs through an explicitly reviewed pol
 
 The regression suite covers negative mutations and boundary cases; exact protocol/signature snapshots
 are compared across ESM/CJS/React Native. The Hermes VM checks cold imports without text globals,
-authenticated text bootstrap/established sessions and binary attachments. Real device acceptance remains
+transparency-verified bootstrap/established sessions and binary attachments, and a separate Hermes
+harness exercises the native JSI binding with forged and boundary inputs. Real device acceptance remains
 separate. Test counts and CI results are release evidence, not a measure of cryptographic assurance.
 
 The dependency audit on the assessment date reported no known vulnerabilities in the locked graph.
