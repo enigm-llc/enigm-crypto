@@ -102,6 +102,7 @@ jobs:
         with:
           node-version: 24.20.0
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
       - name: Require staged publishing CLI support
         run: npm stage --help > /dev/null
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
