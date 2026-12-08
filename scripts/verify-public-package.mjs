@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, join, dirname } from 'node:path';
 import { missingNativeArtifacts } from './native-artifacts.mjs';
+import { internalContent } from './public-docs.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const npmCli = process.env.npm_execpath;
@@ -25,7 +26,6 @@ if (privateMarkers.length === 0) {
 }
 const privateMarkerPattern = privateMarkers.map(escapeRegExp).join('|');
 const privatePathPattern = privateMarkerPattern ? `|\\.?(?:${privateMarkerPattern})` : '';
-const privateTextPattern = privateMarkerPattern ? `${privateMarkerPattern}|` : '';
 for (const file of files) {
   assert(file === 'package.json' || [...roots].some(allowed => file === allowed || file.startsWith(`${allowed}/`)), `Unexpected public file: ${file}`);
   assert(!new RegExp(String.raw`(^|\/)(node_modules|\.git|\.env[^/]*|test|tests|scripts|superpowers|\.superpowers${privatePathPattern})(\/|$)`, 'iu').test(file), `Internal payload: ${file}`);
@@ -41,11 +41,11 @@ if (process.env.ENIGM_REQUIRE_NATIVE_ARTIFACTS === '1') {
 for (const required of ['README.md', 'LICENSE', 'NOTICE', 'SECURITY.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt', 'docs/PRIVACY.md', 'docs/SECURITY-ASSESSMENT.md']) {
   assert(files.includes(required), `Missing public document: ${required}`);
 }
-const internalLanguage = new RegExp(String.raw`\b(?:${privateTextPattern}ChatGPT|OpenAI|superpowers|agentic|SKILL\.md)\b|\/Users\/|\/Desktop\/projects\/`, 'iu');
 const documents = files.filter(file => file.endsWith('.md'));
 await Promise.all(documents.map(async file => {
   const text = await readFile(join(root, file), 'utf8');
-  assert(!internalLanguage.test(text), `Internal content in public documentation: ${file}`);
+  const reason = internalContent(text, privateMarkers);
+  assert(reason === null, `Internal content in public documentation: ${file} (${reason})`);
   for (const match of text.matchAll(/\[[^[\]]+\]\(([^()\s]+)(?:\s+"[^"]*")?\)/gu)) {
     const link = match[1].split('#')[0];
     if (!link || /^[a-z]+:/iu.test(link)) continue;

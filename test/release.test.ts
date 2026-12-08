@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { validateReleaseMetadata } from '../scripts/verify-release.mjs';
+import { internalContent } from '../scripts/public-docs.mjs';
 import { ANDROID_ABIS, REQUIRED_NATIVE_ARTIFACTS, missingNativeArtifacts } from '../scripts/native-artifacts.mjs';
 const require=createRequire(import.meta.url);
 const metadata=require('../package.json');
@@ -90,4 +91,22 @@ test('every shipped-binary build runs cargo only through the isolation helper', 
   assert.doesNotMatch(code,/(^|[\s;(&|])cargo\s/mu,`${script} calls cargo directly`);
   assert.match(code,/isolated_cargo "\$\{(?:ROOT\}\/(?:native|core)|NATIVE|CORE)\}?"/u,script);
  }
+});
+
+test('shipped documents cite private names only inside a citation block', () => {
+ const markers=['acmecorp'];
+ const cite=(body:string)=>`# Doc\n\n## References\n\n- FIPS 203\n<!-- public-citations -->\n${body}<!-- /public-citations -->\n`;
+ const entry='- Acmecorp. A result on lattices. November 2026.\n  https://example.test/paper.pdf\n';
+ assert.equal(internalContent(cite(entry),markers),null);
+ assert.equal(internalContent('Built with help from Acmecorp tooling.\n',markers),'private name outside a citation block');
+ assert.equal(internalContent(cite(entry)+'Acmecorp wrote this section.\n',markers),'private name outside a citation block');
+ assert.match(internalContent(cite(entry+'Acmecorp wrote this section.\n'),markers)!,/not a list item/u);
+ assert.match(internalContent(cite('  continuation without an entry\n'),markers)!,/start with a list item/u);
+ assert.equal(internalContent(cite(''),markers),'empty citation block');
+ assert.match(internalContent('<!-- public-citations -->\n- Acmecorp. Paper. 2026\n',markers)!,/not closed/u);
+ assert.match(internalContent('- Acmecorp. Paper.\n<!-- /public-citations -->\n',markers)!,/closed without being opened/u);
+ assert.match(internalContent('<!-- public-citations -->\n- a\n<!-- public-citations -->\n- b\n<!-- /public-citations -->\n',markers)!,/opened twice/u);
+ for(const leak of ['- Notes from ChatGPT. 2026.\n','- See /Users/someone/notes.md\n'])
+  assert.equal(internalContent(cite(leak),markers),'internal tooling or local path');
+ assert.equal(internalContent('Acmecorp is not a marker here.\n',[]),null);
 });
