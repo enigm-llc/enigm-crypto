@@ -60,6 +60,9 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
   ABIs (pinned NDK 27.1.12297006). Previously only the native engine's framework was built, and the
   package shipped `scripts/build-android-core.sh` and a C++ test harness. `cargo audit` also gates
   `core/Cargo.lock`.
+- Update the SQLite bundled in the EC-PQAI core's device store: `rusqlite` 0.41.1 with
+  `libsqlite3-sys` 0.39.1 (RUSTSEC-2026-0459, CVE-2026-119375), and its test-only `serde_json` to
+  1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
 - Update the native test-only dependency `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650);
   it parses the shared test vectors and is not part of the shipped framework.
 - Add `verifySecureStateStoreConformance` and `verifyDeviceKeyStoreConformance`, shipped checks
