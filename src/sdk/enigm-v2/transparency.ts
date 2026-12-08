@@ -114,6 +114,10 @@ export const createEnigmTransparencyVerifier = (
   const identityTrustLabel = (accountId: string): string =>
     `trust:${hash(accountId)}`;
 
+  // Canonical, locale-independent order for persisted trust (UTF-16 code units).
+  const compareCodeUnits = (left: string, right: string): number =>
+    left < right ? -1 : left > right ? 1 : 0;
+
   const loadTrustedIdentities = async (
     accountId: string, checkpoint: StoredCheckpointV2 | null
   ): Promise<Set<string>> => {
@@ -395,7 +399,7 @@ export const createEnigmTransparencyVerifier = (
       );
       if (previous) await verifyCheckpointAdvance(previous, next);
       if (witnessed) trustedIdentities.add(identityKeyCommitment);
-      await storeValue(JSON.stringify({...next, trustedIdentities: [...trustedIdentities].sort()}), checkpointLabel(accountId));
+      await storeValue(JSON.stringify({...next, trustedIdentities: [...trustedIdentities].sort(compareCodeUnits)}), checkpointLabel(accountId));
     });
   };
 
@@ -579,9 +583,10 @@ export const createEnigmTransparencyVerifier = (
         // delete may be retried without changing the effective trust decision.
         const raw = await store.read(label);
         if (raw) {
-          let checkpoint;
-          try { checkpoint = JSON.parse(raw); } catch { /* Already unreadable; reset still works. */ }
-          if (checkpoint && typeof checkpoint === "object" && checkpoint.trustedIdentities === undefined) {
+          let checkpoint: unknown;
+          try { checkpoint = JSON.parse(raw); } catch { checkpoint = undefined; /* Unreadable: the reset deletes it below. */ }
+          if (checkpoint !== null && typeof checkpoint === "object" && !Array.isArray(checkpoint) &&
+              (checkpoint as { trustedIdentities?: unknown }).trustedIdentities === undefined) {
             let identities: unknown = null;
             try { identities = JSON.parse(legacy); } catch { /* Preserve fail-closed legacy trust. */ }
             await storeValue(JSON.stringify({...checkpoint, trustedIdentities: identities}), label);
