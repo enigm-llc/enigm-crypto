@@ -28,7 +28,8 @@ export type ProofSubject = {
 export const buildProof = (
   treeSize: 1 | 2 = 1,
   anchorByte = 7,
-  subject?: ProofSubject
+  subject?: ProofSubject,
+  currentStateEventPayload?: Uint8Array
 ): {
   expectedAccountId: string;
   expectedDeviceId: string;
@@ -54,14 +55,27 @@ export const buildProof = (
     occurredAt: 1_100,
   };
   const empty = emptyKeyTransparencyStateHash();
-  const stateRoot = keyTransparencyStateNodeHash(
+  const eventPayload = keyTransparencyEventHash(event);
+  const activationStateRoot = keyTransparencyStateNodeHash(
     identityCommitment,
+    eventPayload,
     "ACTIVATE",
     empty,
     empty
   );
-  const entry = keyTransparencyLogEntry(event, stateRoot);
-  const anchorPayload = new Uint8Array(32).fill(anchorByte);
+  const stateEventPayload =
+    treeSize === 2 && currentStateEventPayload
+      ? currentStateEventPayload
+      : eventPayload;
+  const stateRoot = keyTransparencyStateNodeHash(
+    identityCommitment,
+    stateEventPayload,
+    "ACTIVATE",
+    empty,
+    empty
+  );
+  const entry = keyTransparencyLogEntry(event, activationStateRoot);
+  const anchorPayload = currentStateEventPayload ?? new Uint8Array(32).fill(anchorByte);
   const anchorEntry = keyTransparencyLogEntryFromPayload(
     anchorPayload,
     stateRoot
@@ -83,8 +97,8 @@ export const buildProof = (
     sequence: 1,
     leafIndex: 0,
     eventCommitment: base64(entry),
-    eventPayloadCommitment: base64(keyTransparencyEventHash(event)),
-    stateRoot: base64(stateRoot),
+    eventPayloadCommitment: base64(eventPayload),
+    stateRoot: base64(activationStateRoot),
     treeSize,
     rootHash: base64(rootHash),
     inclusionProof: rfc6962InclusionProof(entries, 0).map(base64),
@@ -146,6 +160,7 @@ export const buildProof = (
       stateAnchor,
       stateMembership: {
         identityKeyCommitment: base64(identityCommitment),
+        eventPayloadCommitment: base64(stateEventPayload),
         action: "ACTIVATE",
         leftHash: base64(empty),
         rightHash: base64(empty),

@@ -7,7 +7,12 @@ its iOS JSI bridge accepted non-finite view bounds and it is not supported.
 
 **Breaking:** the message client now refuses to start a session without a verified key-transparency
 proof. Integrators upgrading from `1.0.0` must pass `transparency` to `createEnigmMessageClient` and a
-`transparencyProof` for every recipient device without an established session.
+`transparencyProof` for every recipient device without an established session. Key-transparency
+current-state roots and membership proofs use the event-bound v3 state-node transcript: proof
+producers must regenerate them and include `eventPayloadCommitment` and each
+`parentEventPayloadCommitment`. Attachments default to an 8 MiB limit (previously 50 MiB); hosts
+that need larger files pass `maximumPlaintextBytes` explicitly (up to 128 MiB). Messaging wire
+bytes are unchanged.
 
 - Harden the iOS JSI bridge: reject non-finite, fractional, negative and out-of-range
   `byteOffset`/`byteLength` values (NaN previously bypassed the bounds check) and read every
@@ -21,6 +26,14 @@ proof. Integrators upgrading from `1.0.0` must pass `transparency` to `createEni
   (binding `identityKeyId` to `userId`/`deviceId`) before sealing a session. A compromised directory
   can no longer substitute a recipient identity when the host skips verification. The sender's own
   device target must belong to the sending account.
+- Session transitions return states that own every retained secret: wiping a predecessor state, as
+  callers do after each transition, previously zeroed the successor's root, receive-chain and
+  skipped-message keys, leaving predictable keys and breaking later decryption.
+- Bind key-transparency state nodes and proof paths to exact event payload commitments (v3 node
+  transcript), so a later activation of the same key cannot authenticate an older revoked
+  account/device binding. A known-answer vector for the v3 node, computed independently, is tested.
+- Lower the default attachment limit to 8 MiB and decode legacy UTF-8 base64 attachments without
+  whole-payload string copies; a differential test over 400,000 inputs matched the previous decoder.
 - Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620, AVX-512 backend on x86_64; the shipped
   iOS aarch64 framework did not use that backend). `cargo audit` now gates CI and releases, and the
   iOS build runs cargo with an allowlisted environment (no RUSTFLAGS, RUSTC_WRAPPER or CARGO_*
