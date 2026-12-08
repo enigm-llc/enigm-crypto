@@ -932,7 +932,7 @@ test("a device of another account with the same identifier gets its own session"
   await assert.rejects(bobReads(toCarol), /not an encrypted message recipient/);
   const relabeled = structuredClone(toCarol);
   relabeled.keyPackets[0]!.recipientUserId = "bob";
-  await assert.rejects(bobReads(relabeled));
+  await assert.rejects(bobReads(relabeled), /Invalid EnigmV2 message session attribution/);
 });
 
 test("an established session cannot be reused for a different recipient identity", async () => {

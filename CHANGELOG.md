@@ -11,8 +11,8 @@ proof. Integrators upgrading from `1.0.0` must pass `transparency` to `createEni
 current-state roots and membership proofs use the event-bound v3 state-node transcript: proof
 producers must regenerate them and include `eventPayloadCommitment` and each
 `parentEventPayloadCommitment`. Attachments default to an 8 MiB limit (previously 50 MiB); hosts
-that need larger files pass `maximumPlaintextBytes` explicitly (up to 128 MiB). Messaging wire
-bytes are unchanged.
+that need larger files pass `maximumPlaintextBytes` explicitly (up to 128 MiB). Message key packets
+now carry account-scoped `a1-` session ids, which earlier clients cannot read: deploy readers first.
 
 - Harden the iOS JSI bridge: reject non-finite, fractional, negative and out-of-range
   `byteOffset`/`byteLength` values (NaN previously bypassed the bounds check) and read every
@@ -24,8 +24,7 @@ bytes are unchanged.
 - **Breaking:** `createEnigmMessageClient` requires a `transparency` verifier for its log key, and
   `encryptMessage` verifies each new recipient's `transparencyProof` with fresh witness quorum
   (binding `identityKeyId` to `userId`/`deviceId`) before sealing a session. A compromised directory
-  can no longer substitute a recipient identity when the host skips verification. The sender's own
-  device target must belong to the sending account.
+  can no longer substitute a recipient identity when the host skips verification.
 - Address device sessions by both accounts and both devices (`a1-` session ids) and record the
   recipient account, device and identity of each session. Previously sessions were keyed by device
   ids only, so a message to another account's device with a colliding id reused the existing
