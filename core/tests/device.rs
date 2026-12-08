@@ -353,3 +353,13 @@ fn packets_kept_waiting_are_limited_per_sender_device() {
     bob.device.drop_peer(&alice.peer).unwrap();
     assert_eq!(hold(&mut bob, &alice.peer, 15, 0, 32, NOW), Some(Error::Waiting));
 }
+
+#[test]
+fn a_short_session_identifier_is_an_input_error() {
+    let directory = Directory::new("short-sid");
+    let (alice, mut bob) = (party(&directory, 1), party(&directory, 2));
+    // The identifier comes from the application; a short one is an input error, not a panic.
+    assert_eq!(bob.device.has_receiver(&alice.peer, &[1; 7]).err(), Some(Error::Input));
+    assert_eq!(bob.device.retry(&alice.peer, &[1; 7], &bob.keys, NOW).err(), Some(Error::Input));
+    assert_eq!(bob.device.waiting_setups(&alice.peer, &[1; 7]).err(), Some(Error::Input));
+}

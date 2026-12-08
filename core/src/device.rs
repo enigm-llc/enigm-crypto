@@ -363,6 +363,9 @@ impl Device {
 
     /// Whether a receiving session with this identifier exists for the peer.
     pub fn has_receiver(&self, peer: &Peer, sid: &[u8]) -> Result<bool> {
+        if sid.len() < 8 {
+            return Err(Error::Input);
+        }
         Ok(self.store.get(RECEIVER, &peer.session(sid))?.is_some())
     }
 
@@ -592,6 +595,9 @@ impl Device {
     /// Tries the packets kept for a peer again, after a setup or another packet arrived.
     /// Returns what opened, with the message each belongs to.
     pub fn retry(&mut self, from: &Peer, sid: &[u8], keys: &dyn PrivateKeys, now: u64) -> Result<Vec<Retried>> {
+        if sid.len() < 8 {
+            return Err(Error::Input);
+        }
         let session = from.session(sid);
         let mut opened = Vec::new();
         loop {
