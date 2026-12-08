@@ -239,6 +239,10 @@ export class MessagingDriver {
           if (status === 'waiting') {
             // The core kept the packet; it opens after later packets of that sender, or once the sender is known.
             await this.api.acknowledge(item.reference);
+            // A deleted message is gone whatever its packet waits for: the host hears of it now.
+            if (item.deleted && item.conversationId && item.messageId) {
+              await this.host.onDeleted?.({conversationId: item.conversationId, messageId: item.messageId, from: item.from});
+            }
             await this.learn(item.from.accountId);
             await this.retry(item.from);
           } else if (status === 'rejected' || status === 'input') {

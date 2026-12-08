@@ -7,6 +7,7 @@ import type {MessagingClient} from '../src/messaging/client.js';
 import type {ServiceClient} from '../src/messaging/service.js';
 import {frame, number} from '../src/messaging/wire.js';
 import {encodeBase64} from '../src/core/base64.js';
+import {EcPqaiError} from '../src/messaging/bridge.js';
 
 const REMOVED = '0a'.repeat(16);
 const bytes = (value: number) => new Uint8Array(32).fill(value);
@@ -136,4 +137,44 @@ test('packets the core kept are tried again after the application restarts', asy
   // Messages and detached packets are tried until neither brings anything.
   assert.deepEqual(retried, [Buffer.from(kept).toString('hex'), Buffer.from(kept).toString('hex')]);
   assert.deepEqual(notices, ['session-dropped']);
+});
+
+test('a deleted message the core keeps waiting is still reported as deleted', async () => {
+  const alice = {accountId: bytes(1).subarray(0, 16), deviceId: bytes(2).subarray(0, 16)};
+  const deleted: string[] = [];
+  const client = {
+    receiveDeleted: async () => { throw new EcPqaiError('waiting'); },
+    state: async () => ({generation: 3}),
+    waitingSessions: async () => [],
+    recipients: async () => [],
+    acceptList: async () => ({generation: 1, newEra: false, added: [], removed: []}),
+  };
+  let delivered = false;
+  const api = {
+    queue: async () => {
+      if (delivered) return [];
+      delivered = true;
+      return [{reference: 1, from: alice, conversationId: bytes(3).subarray(0, 16), messageId: bytes(4).subarray(0, 16), contentHash: new Uint8Array(64), packet: new Uint8Array(80), deleted: true, epoch: 0}];
+    },
+    acknowledge: async () => {},
+    acceptances: async () => [],
+    accountProof: async () => undefined,
+    policy: async () => new Uint8Array(),
+  };
+  const host: DriverHost = {
+    now: () => 1_800_000_000_000,
+    roots: [],
+    saveGeneration: async () => {},
+    load: async () => undefined,
+    save: async () => {},
+    knows: async () => true,
+    onMessage: async () => {},
+    onDeleted: async message => { deleted.push(Buffer.from(message.messageId).toString('hex')); },
+  };
+  const self = {accountId: bytes(9).subarray(0, 16), deviceId: bytes(8).subarray(0, 16)};
+  const driver = new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, self, host);
+  // Learning the sender is not what this checks.
+  (driver as unknown as {learn: () => Promise<undefined>}).learn = async () => undefined;
+  assert.equal(await driver.pump(), 1);
+  assert.deepEqual(deleted, [Buffer.from(bytes(4).subarray(0, 16)).toString('hex')]);
 });

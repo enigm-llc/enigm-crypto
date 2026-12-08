@@ -972,7 +972,8 @@ impl Client {
     }
 
     /// A packet whose message was deleted before it arrived (section 8.5): the session
-    /// advances and nothing is kept.
+    /// advances and no key is kept. A packet that cannot be processed yet is kept, like that
+    /// of a message, and `retry` processes it later.
     ///
     /// The deleted message may be the first of its session: the setup it carries is accepted
     /// here as it would be with the message, or later packets could never be opened.
