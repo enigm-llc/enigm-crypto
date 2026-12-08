@@ -100,7 +100,6 @@
     "android/CMakeLists.txt",
     "android/proguard-rules.pro",
     "android/src",
-    "scripts/build-android-core.sh",
     "ios/EcpqaiCore.xcframework",
     "cpp/EcpqaiJsi.cpp",
     "cpp/EcpqaiJsi.h",

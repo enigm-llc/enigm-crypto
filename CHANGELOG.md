@@ -55,6 +55,11 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
   variables beyond the compilers and link flags the build script sets itself) and refuses to build
   when a Cargo config file exists in CARGO_HOME, next to the crate or in any ancestor directory;
   `scripts/test-native-build-isolation.sh` proves each case.
+- Build every native binary the package declares in the release workflow and refuse to publish a
+  tarball without one: both iOS frameworks, the WebAssembly core and the Android libraries for four
+  ABIs (pinned NDK 27.1.12297006). Previously only the native engine's framework was built, and the
+  package shipped `scripts/build-android-core.sh` and a C++ test harness. `cargo audit` also gates
+  `core/Cargo.lock`.
 - Update the native test-only dependency `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650);
   it parses the shared test vectors and is not part of the shipped framework.
 - Add `verifySecureStateStoreConformance` and `verifyDeviceKeyStoreConformance`, shipped checks

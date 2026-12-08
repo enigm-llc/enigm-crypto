@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(ECPQAI_CORE "${CMAKE_CURRENT_SOURCE_DIR}/src/main/jniLibs/${ANDROID_ABI}/libecpqai_core.so")
 if(NOT EXISTS "${ECPQAI_CORE}")
-  message(FATAL_ERROR "${ECPQAI_CORE} is missing: run scripts/build-android-core.sh")
+  message(FATAL_ERROR "${ECPQAI_CORE} is missing: release packages include it; in a source checkout run scripts/build-android-core.sh")
 endif()
 
 find_package(ReactAndroid REQUIRED CONFIG)

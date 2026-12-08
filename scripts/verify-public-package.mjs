@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, join, dirname } from 'node:path';
+import { missingNativeArtifacts } from './native-artifacts.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const npmCli = process.env.npm_execpath;
@@ -28,6 +29,14 @@ const privateTextPattern = privateMarkerPattern ? `${privateMarkerPattern}|` : '
 for (const file of files) {
   assert(file === 'package.json' || [...roots].some(allowed => file === allowed || file.startsWith(`${allowed}/`)), `Unexpected public file: ${file}`);
   assert(!new RegExp(String.raw`(^|\/)(node_modules|\.git|\.env[^/]*|test|tests|scripts|superpowers|\.superpowers${privatePathPattern})(\/|$)`, 'iu').test(file), `Internal payload: ${file}`);
+}
+// Release workflows set ENIGM_REQUIRE_NATIVE_ARTIFACTS=1: the tarball must then carry every native
+// binary it declares, built by the release jobs. Outside a release they are usually not built.
+const missingNative = missingNativeArtifacts(files);
+if (process.env.ENIGM_REQUIRE_NATIVE_ARTIFACTS === '1') {
+  assert.deepEqual(missingNative, [], `Missing native artifacts: ${missingNative.join(', ')}`);
+} else if (missingNative.length > 0) {
+  console.warn(`Native artifacts not built (required only for a release): ${missingNative.length} missing.`);
 }
 for (const required of ['README.md', 'LICENSE', 'NOTICE', 'SECURITY.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt', 'docs/PRIVACY.md', 'docs/SECURITY-ASSESSMENT.md']) {
   assert(files.includes(required), `Missing public document: ${required}`);

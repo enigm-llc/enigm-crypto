@@ -1,6 +1,6 @@
 // Android module of @enigm/crypto: the EC-PQAI core as a JSI binding. Autolinked.
 // Requires the New Architecture; scripts/build-android-core.sh builds the core into
-// src/main/jniLibs before the package is published.
+// src/main/jniLibs in the release workflow, before the package is published.
 
 def safeExtGet(name, fallback) {
   return rootProject.ext.has(name) ? rootProject.ext.get(name) : fallback
