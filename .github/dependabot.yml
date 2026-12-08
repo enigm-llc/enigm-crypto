@@ -9,6 +9,11 @@ updates:
       noble:
         patterns:
           - "@noble/*"
+    ignore:
+      # The types follow the oldest supported Node.js line (package.json engines), not the
+      # newest: raise them together with engines.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
