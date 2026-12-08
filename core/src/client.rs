@@ -956,6 +956,9 @@ impl Client {
                 // A setup seen before is refused and the packet may still be new; one that
                 // failed its signature has made the device ignored.
                 Err(Error::Rejected) => self.listens_to(delivery.from, now)?,
+                // The setup cannot be checked yet: the packet is kept, and `retry` checks
+                // the setup again (section 7.7).
+                Err(Error::Waiting) => return Err(self.device.hold(delivery, now).err().unwrap_or(Error::Waiting)),
                 Err(error) => return Err(error),
             }
         }
@@ -993,6 +996,18 @@ impl Client {
     /// Tries the packets kept for a session again.
     pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
         self.listens_to(from, now)?;
+        // Packets may be waiting for their setup to be checked. Whether the account was
+        // known is not kept with them, so the setup counts as one from an unknown account.
+        if !self.device.has_receiver(from, sid)? {
+            for packet in self.device.waiting_setups(from, sid)? {
+                let Some((header, sealed)) = Packet::decode(&packet)?.setup else { continue };
+                match self.accept_setup(from, (header, sealed), b"", false, now, &mut Vec::new()) {
+                    Ok(_) | Err(Error::Waiting) => break,
+                    Err(Error::Rejected) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         let keys = self.own_keys()?;
         let opened = self.device.retry(from, sid, &keys, now)?;
         for (_, _, incoming) in &opened {

@@ -573,6 +573,22 @@ impl Device {
         Err(Error::Waiting)
     }
 
+    /// Keeps the packet of a message whose setup cannot be checked yet, under the limits of
+    /// packets that wait.
+    pub fn hold(&mut self, delivery: &Delivery, now: u64) -> Result<Incoming> {
+        let packet = Packet::decode(delivery.packet)?;
+        self.wait(&packet.sid, delivery, now)
+    }
+
+    /// Packets kept for a session that carry its setup.
+    pub fn waiting_setups(&self, from: &Peer, sid: &[u8]) -> Result<Vec<Vec<u8>>> {
+        if sid.len() < 8 {
+            return Err(Error::Input);
+        }
+        let waiting = Waiting::decode(self.store.get(WAITING, &from.session(sid))?.as_deref().map(|record| &record[..]))?;
+        Ok(waiting.0.into_iter().map(|held| held.packet).filter(|packet| Packet::decode(packet).is_ok_and(|packet| packet.setup.is_some())).collect())
+    }
+
     /// Tries the packets kept for a peer again, after a setup or another packet arrived.
     /// Returns what opened, with the message each belongs to.
     pub fn retry(&mut self, from: &Peer, sid: &[u8], keys: &dyn PrivateKeys, now: u64) -> Result<Vec<Retried>> {
@@ -598,7 +614,10 @@ impl Device {
                 let delivery = Delivery { from, conversation_id: &held.conversation_id, message_id: &held.message_id, content_hash: &held.content_hash, packet: &held.packet };
                 match self.receive(&delivery, keys, now) {
                     Ok(incoming) => {
-                        opened.push((held.conversation_id.clone(), held.message_id, incoming));
+                        // A packet that arrived again and opened meanwhile is not news.
+                        if incoming.new {
+                            opened.push((held.conversation_id.clone(), held.message_id, incoming));
+                        }
                         progress = true;
                     }
                     Err(Error::Waiting) => {}

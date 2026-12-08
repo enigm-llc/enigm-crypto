@@ -1050,3 +1050,29 @@ fn nothing_is_kept_from_a_device_whose_setup_failed_its_signature() {
     // Then it is listened to again.
     assert_eq!(bob.client.receive(&delivery, true, NOW + 61 * 60 * 1000).err(), Some(Error::Waiting));
 }
+
+#[test]
+fn a_message_whose_setup_waits_for_the_senders_list_is_kept_and_opens_later() {
+    let directory = Directory::new("setup-waits");
+    let mut log = Log::default();
+    let mut alice = user(&directory, 1, &mut log);
+    let mut bob = user(&directory, 2, &mut log);
+    alice.sync(&log, NOW);
+    bob.sync(&log, NOW);
+    alice.learn(&bob, &log, NOW);
+    alice.client.prepare_session(&bob.peer(), b"", NOW).unwrap();
+    let sent = alice.client.send(&CONVERSATION, std::slice::from_ref(&bob.account_id), message::KEPT, &text(b"first"), NOW).unwrap();
+
+    // Bob does not have Alice's list yet: the setup cannot be checked and the packet waits.
+    // The service is told it arrived, so it is kept here (section 7.7).
+    assert_eq!(deliver(&mut bob, &alice, &sent, NOW).err(), Some(Error::Waiting));
+    bob.learn(&alice, &log, NOW);
+    let sid = ecpqai_core::packet::Packet::decode(&sent.packets[0].1).unwrap().sid;
+    let opened = bob.client.retry(&alice.peer(), &sid, NOW).unwrap();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1, message_id(&sent.object.bytes));
+    assert_eq!(read(&mut bob, &alice, &sent), b"first");
+    // Opened once: a second retry, or the same packet again, brings nothing new.
+    assert!(bob.client.retry(&alice.peer(), &sid, NOW).unwrap().is_empty());
+    assert!(!deliver(&mut bob, &alice, &sent, NOW).unwrap().incoming.new);
+}
