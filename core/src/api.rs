@@ -718,13 +718,7 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             for item in a.list(2)? {
                 recipients.push(Arguments::parse(item, 2)?.peer(0)?);
             }
-            client.may_send()?;
-            for peer in &recipients {
-                if !client.recipients(std::slice::from_ref(&peer.account_id))?.contains(peer) {
-                    return Err(Error::State);
-                }
-            }
-            let (built, generation) = client.device().send_remaining(a.bytes(0), &a.array(1)?, &recipients)?;
+            let (built, generation) = client.send_remaining(a.bytes(0), &a.array(1)?, &recipients)?;
             out.bytes(&packets(&built)).number(generation)
         }
         op::ACCEPTED => {

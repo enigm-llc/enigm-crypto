@@ -668,7 +668,7 @@ impl Client {
         self.device.write(batch)
     }
 
-    pub(crate) fn may_send(&self) -> Result<()> {
+    fn may_send(&self) -> Result<()> {
         if self.alerted()?.is_some() {
             Err(Error::State)
         } else {
@@ -776,6 +776,19 @@ impl Client {
             pending.push(peer);
         }
         Ok(pending)
+    }
+
+    /// Packets of a message already sent, for devices whose sessions exist now. Each device
+    /// must be in the verified list of its account, as for `send`, and sending must not be
+    /// stopped by an alert.
+    pub fn send_remaining(&mut self, conversation_id: &[u8], message_id: &[u8; 16], devices: &[Peer]) -> Result<(Vec<crate::device::Addressed>, u64)> {
+        self.may_send()?;
+        for peer in devices {
+            if !self.recipients(std::slice::from_ref(&peer.account_id))?.contains(peer) {
+                return Err(Error::State);
+            }
+        }
+        self.device.send_remaining(conversation_id, message_id, devices)
     }
 
     /// Sends a message to every device of these accounts. The sender's own account is among
