@@ -49,10 +49,12 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
   and commit, and requires the SBOM to equal the SBOM `release.yml` attested before handing that
   exact tarball to npm trusted publishing.
 - Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620, AVX-512 backend on x86_64; the shipped
-  iOS aarch64 framework did not use that backend). `cargo audit` now gates CI and releases, and the
-  iOS build runs cargo with an allowlisted environment (no RUSTFLAGS, RUSTC_WRAPPER or CARGO_*
-  variables) and refuses to build when a Cargo config file exists in CARGO_HOME, next to the crate
-  or in any ancestor directory; `scripts/test-native-build-isolation.sh` proves each case.
+  iOS aarch64 framework did not use that backend). `cargo audit` now gates CI and releases, and
+  every build of a shipped binary (both iOS frameworks, the WebAssembly core and the Android
+  libraries) runs cargo with an allowlisted environment (no RUSTFLAGS, RUSTC_WRAPPER or CARGO_*
+  variables beyond the compilers and link flags the build script sets itself) and refuses to build
+  when a Cargo config file exists in CARGO_HOME, next to the crate or in any ancestor directory;
+  `scripts/test-native-build-isolation.sh` proves each case.
 - Update the native test-only dependency `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650);
   it parses the shared test vectors and is not part of the shipped framework.
 - Add `verifySecureStateStoreConformance` and `verifyDeviceKeyStoreConformance`, shipped checks

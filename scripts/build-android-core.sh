@@ -7,7 +7,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TOOLCHAIN="${ENIGM_RUST_TOOLCHAIN:-1.99.0}"
+# No ambient Cargo configuration reaches the build: see scripts/lib/isolated-cargo.sh. The
+# compiler, archiver, linker and the two link flags below are the only settings passed to it.
+source "${ROOT}/scripts/lib/isolated-cargo.sh"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 API=24
 if [ -z "${NDK}" ] || [ ! -d "${NDK}" ]; then
@@ -31,11 +33,12 @@ for entry in "${ABIS[@]}"; do
     continue
   fi
   variable="$(echo "${target}" | tr '[:lower:]-' '[:upper:]_')"
-  export "CC_${target//-/_}=${BIN}/${prefix}${API}-clang"
-  export "AR_${target//-/_}=${BIN}/llvm-ar"
-  export "CARGO_TARGET_${variable}_LINKER=${BIN}/${prefix}${API}-clang"
-  export "CARGO_TARGET_${variable}_RUSTFLAGS=-C link-arg=-Wl,-soname,libecpqai_core.so -C link-arg=-Wl,-z,max-page-size=16384"
-  cargo "+${TOOLCHAIN}" build --manifest-path "${ROOT}/core/Cargo.toml" --release --locked --lib --target "${target}"
+  isolated_cargo "${ROOT}/core" \
+    "CC_${target//-/_}=${BIN}/${prefix}${API}-clang" \
+    "AR_${target//-/_}=${BIN}/llvm-ar" \
+    "CARGO_TARGET_${variable}_LINKER=${BIN}/${prefix}${API}-clang" \
+    "CARGO_TARGET_${variable}_RUSTFLAGS=-C link-arg=-Wl,-soname,libecpqai_core.so -C link-arg=-Wl,-z,max-page-size=16384" \
+    -- build --manifest-path "${ROOT}/core/Cargo.toml" --release --locked --lib --target "${target}"
   out="${ROOT}/android/src/main/jniLibs/${abi}"
   mkdir -p "${out}"
   "${BIN}/llvm-strip" --strip-unneeded -o "${out}/libecpqai_core.so" "${ROOT}/core/target/${target}/release/libecpqai_core.so"

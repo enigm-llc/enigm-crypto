@@ -5,9 +5,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TOOLCHAIN="${ENIGM_RUST_TOOLCHAIN:-1.99.0}"
-CARGO=(cargo "+${TOOLCHAIN}")
 export IPHONEOS_DEPLOYMENT_TARGET=15.1
+# No ambient Cargo configuration reaches the build: see scripts/lib/isolated-cargo.sh.
+source "${ROOT}/scripts/lib/isolated-cargo.sh"
+CORE="${ROOT}/core"
 TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
 NAME=EcpqaiCore
 VERSION="$(node -p "require('${ROOT}/package.json').version")"
@@ -18,7 +19,8 @@ rm -rf "${WORK}" "${OUT}"
 mkdir -p "${WORK}"
 args=()
 for target in "${TARGETS[@]}"; do
-  "${CARGO[@]}" build --manifest-path "${ROOT}/core/Cargo.toml" --release --locked --lib --target "${target}"
+  isolated_cargo "${CORE}" "IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET}" -- \
+    build --manifest-path "${CORE}/Cargo.toml" --release --locked --lib --target "${target}"
   framework="${WORK}/${target}/${NAME}.framework"
   mkdir -p "${framework}"
   cp "${ROOT}/core/target/${target}/release/libecpqai_core.dylib" "${framework}/${NAME}"

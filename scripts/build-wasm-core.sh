@@ -6,10 +6,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TOOLCHAIN="${ENIGM_RUST_TOOLCHAIN:-1.99.0}"
+# No ambient Cargo configuration reaches the build: see scripts/lib/isolated-cargo.sh.
+source "${ROOT}/scripts/lib/isolated-cargo.sh"
 
-CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-clang}" \
-  cargo "+${TOOLCHAIN}" build --manifest-path "${ROOT}/core/Cargo.toml" --release --locked --lib \
+isolated_cargo "${ROOT}/core" "CC_wasm32_unknown_unknown=${CC_wasm32_unknown_unknown:-clang}" -- \
+  build --manifest-path "${ROOT}/core/Cargo.toml" --release --locked --lib \
   --no-default-features --features frodo --target wasm32-unknown-unknown
 mkdir -p "${ROOT}/wasm"
 cp "${ROOT}/core/target/wasm32-unknown-unknown/release/ecpqai_core.wasm" "${ROOT}/wasm/ecpqai-verify.wasm"
