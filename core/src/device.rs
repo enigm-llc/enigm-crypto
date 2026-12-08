@@ -27,10 +27,13 @@ const ACCEPTED_SETUP: u8 = 4;
 const KEYRING: u8 = 5;
 const MESSAGE: u8 = 6;
 const WAITING: u8 = 7;
+const WAITING_OF: u8 = 8;
 
 pub const RECEIVING_SESSIONS: usize = 4;
 pub const WAITING_PACKETS: usize = 64;
 pub const WAITING_LIFETIME: u64 = 7 * 24 * 60 * 60 * 1000;
+/// The largest packet kept waiting: what a waiting record can hold.
+pub const WAITING_PACKET: usize = 1 << 16;
 /// An older receiving session is kept this long after a newer setup was accepted.
 pub const REPLACED_SESSION_LIFETIME: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Steps a device takes for one outgoing message, oldest epochs first (section 7.4).
@@ -378,9 +381,13 @@ impl Device {
         let sessions = Sessions::decode(self.store.get(RECEIVERS_OF, &peer.name())?.as_deref().map(|record| &record[..]))?;
         for (sid, _) in &sessions.0 {
             batch.delete(RECEIVER, &peer.session(sid));
-            batch.delete(WAITING, &peer.session(sid));
         }
         batch.delete(RECEIVERS_OF, &peer.name());
+        // Packets wait under sessions that were never set up as well.
+        for (sid, _) in WaitingOf::decode(self.store.get(WAITING_OF, &peer.name())?.as_deref().map(|record| &record[..]))?.0 {
+            batch.delete(WAITING, &peer.session(&sid));
+        }
+        batch.delete(WAITING_OF, &peer.name());
         self.store.commit(batch)
     }
 
@@ -423,10 +430,19 @@ impl Device {
         sessions.0.push((accepted.sid, now));
         // A session goes when four newer ones exist, or seven days after the setup that
         // replaced it was accepted (section 7.8).
+        let mut evicted = Vec::new();
         while sessions.0.len() > 1 && (sessions.0.len() > RECEIVING_SESSIONS || now.saturating_sub(sessions.0[1].1) >= REPLACED_SESSION_LIFETIME) {
             let (sid, _) = sessions.0.remove(0);
             batch.delete(RECEIVER, &peer.session(&sid));
-            batch.delete(WAITING, &peer.session(&sid));
+            evicted.push(sid);
+        }
+        if !evicted.is_empty() {
+            let mut index = WaitingOf::decode(self.store.get(WAITING_OF, &peer.name())?.as_deref().map(|record| &record[..]))?;
+            for sid in &evicted {
+                batch.delete(WAITING, &peer.session(sid));
+                index.0.retain(|(other, _)| other[..] != sid[..8]);
+            }
+            index.stage(&mut batch, peer);
         }
         batch.put(RECEIVERS_OF, &peer.name(), &sessions.encode());
         batch.put(RECEIVER, &peer.session(&accepted.sid), &Receiver::new(accepted).encode());
@@ -449,11 +465,11 @@ impl Device {
         let packet = Packet::decode(delivery.packet)?;
         let session = delivery.from.session(&packet.sid);
         let Some(record) = self.store.get(RECEIVER, &session)? else {
-            return self.wait(&session, delivery, now);
+            return self.wait(&packet.sid, delivery, now);
         };
         let mut receiver = Receiver::decode(&record)?;
         let content_key = match message::receive_key(&mut receiver, &packet, delivery.content_hash, &self.device_id, keys, now) {
-            Err(Error::Waiting) => return self.wait(&session, delivery, now),
+            Err(Error::Waiting) => return self.wait(&packet.sid, delivery, now),
             other => other?,
         };
         let outline = Outline {
@@ -493,7 +509,7 @@ impl Device {
     /// were waiting. Sessions stay.
     pub fn forget_messages(&mut self) -> Result<u64> {
         let mut batch = Batch::new();
-        for kind in [MESSAGE, WAITING] {
+        for kind in [MESSAGE, WAITING, WAITING_OF] {
             for (name, _) in self.store.list(kind)? {
                 batch.delete(kind, &name);
             }
@@ -520,19 +536,40 @@ impl Device {
         self.store.commit(batch)
     }
 
-    fn wait(&mut self, session: &[u8], delivery: &Delivery, now: u64) -> Result<Incoming> {
-        let mut waiting = Waiting::decode(self.store.get(WAITING, session)?.as_deref().map(|record| &record[..]))?;
-        waiting.0.retain(|entry| now.saturating_sub(entry.stored_at) < WAITING_LIFETIME);
-        let already = waiting.0.iter().any(|entry| entry.packet == delivery.packet);
-        if !already {
-            if waiting.0.len() >= WAITING_PACKETS {
-                return Err(Error::Rejected);
-            }
-            waiting.0.push(Held { stored_at: now, conversation_id: delivery.conversation_id.to_vec(), message_id: *delivery.message_id, content_hash: *delivery.content_hash, packet: delivery.packet.to_vec() });
-            let mut batch = Batch::new();
-            batch.put(WAITING, session, &waiting.encode());
-            self.store.commit(batch)?;
+    /// Keeps a packet that cannot be opened yet. A sender device has packets waiting in at
+    /// most `RECEIVING_SESSIONS` sessions, each with at most `WAITING_PACKETS`, so that
+    /// packets for sessions it invents cannot fill the store (sections 7.7 and 7.8).
+    fn wait(&mut self, sid: &[u8; 8], delivery: &Delivery, now: u64) -> Result<Incoming> {
+        if delivery.packet.len() > WAITING_PACKET {
+            return Err(Error::Rejected);
         }
+        let from = delivery.from;
+        let session = from.session(sid);
+        let mut index = WaitingOf::decode(self.store.get(WAITING_OF, &from.name())?.as_deref().map(|record| &record[..]))?;
+        let mut batch = Batch::new();
+        // A session whose newest packet has expired goes, with its packets.
+        index.0.retain(|(other, newest)| {
+            let live = now.saturating_sub(*newest) < WAITING_LIFETIME;
+            if !live {
+                batch.delete(WAITING, &from.session(other));
+            }
+            live
+        });
+        let known = index.0.iter().any(|(other, _)| other == sid);
+        let mut waiting = if known { Waiting::decode(self.store.get(WAITING, &session)?.as_deref().map(|record| &record[..]))? } else { Waiting(Vec::new()) };
+        waiting.0.retain(|entry| now.saturating_sub(entry.stored_at) < WAITING_LIFETIME);
+        if waiting.0.iter().any(|entry| entry.packet == delivery.packet) {
+            return Err(Error::Waiting);
+        }
+        if !known && index.0.len() >= RECEIVING_SESSIONS || waiting.0.len() >= WAITING_PACKETS {
+            return Err(Error::Rejected);
+        }
+        waiting.0.push(Held { stored_at: now, conversation_id: delivery.conversation_id.to_vec(), message_id: *delivery.message_id, content_hash: *delivery.content_hash, packet: delivery.packet.to_vec() });
+        index.0.retain(|(other, _)| other != sid);
+        index.0.push((*sid, now));
+        batch.put(WAITING, &session, &waiting.encode());
+        index.stage(&mut batch, from);
+        self.store.commit(batch)?;
         Err(Error::Waiting)
     }
 
@@ -549,7 +586,14 @@ impl Device {
                 let mut rest = Waiting::decode(self.store.get(WAITING, &session)?.as_deref().map(|record| &record[..]))?;
                 rest.0.retain(|entry| entry.packet != held.packet);
                 let mut batch = Batch::new();
-                batch.put(WAITING, &session, &rest.encode());
+                if rest.0.is_empty() {
+                    batch.delete(WAITING, &session);
+                    let mut index = WaitingOf::decode(self.store.get(WAITING_OF, &from.name())?.as_deref().map(|record| &record[..]))?;
+                    index.0.retain(|(other, _)| other[..] != sid[..8]);
+                    index.stage(&mut batch, from);
+                } else {
+                    batch.put(WAITING, &session, &rest.encode());
+                }
                 self.store.commit(batch)?;
                 let delivery = Delivery { from, conversation_id: &held.conversation_id, message_id: &held.message_id, content_hash: &held.content_hash, packet: &held.packet };
                 match self.receive(&delivery, keys, now) {
@@ -635,6 +679,28 @@ impl Sessions {
     }
 }
 
+/// Sessions of one peer that have packets waiting, with the time the newest arrived.
+struct WaitingOf(Vec<([u8; 8], u64)>);
+
+impl WaitingOf {
+    fn decode(record: Option<&[u8]>) -> Result<Self> {
+        let mut reader = Reader::new(record.unwrap_or(&[]));
+        let mut out = Vec::new();
+        while reader.remaining() > 0 {
+            out.push((reader.array()?, reader.u64()?));
+        }
+        Ok(Self(out))
+    }
+
+    fn stage(&self, batch: &mut Batch, peer: &Peer) {
+        if self.0.is_empty() {
+            batch.delete(WAITING_OF, &peer.name());
+        } else {
+            batch.put(WAITING_OF, &peer.name(), &self.0.iter().flat_map(|(sid, at)| sid.iter().copied().chain(at.to_be_bytes())).collect::<Vec<u8>>());
+        }
+    }
+}
+
 struct Held {
     stored_at: u64,
     conversation_id: Vec<u8>,
@@ -668,7 +734,7 @@ impl Waiting {
                 conversation_id: reader.vec(0, 64)?.to_vec(),
                 message_id: reader.array()?,
                 content_hash: reader.array()?,
-                packet: reader.vec(0, 1 << 16)?.to_vec(),
+                packet: reader.vec(0, WAITING_PACKET)?.to_vec(),
             });
         }
         Ok(Self(out))

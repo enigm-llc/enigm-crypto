@@ -62,6 +62,15 @@ audit either.
 | npm staging rebuilt the package from the tag instead of publishing the protected, attested release artifact | `publish.yml` downloads the release tarball, requires `release.yml` SLSA provenance for the tag and commit, requires the SBOM to equal the SBOM `release.yml` attested, and stages that exact file; a test pins these steps | Maintainers still review the staged package before approval |
 | Default attachment limit and full-string decoding allowed high memory use on mobile | 8 MiB default, explicit limit up to 128 MiB, streaming UTF-8 base64 decoding (differentially tested against the previous decoder) | Hosts must bound downloaded files before decryption |
 
+## Review of the EC-PQAI core before its first release (2026-12-08)
+
+A review of the EC-PQAI core (`core/`), its bindings and the TypeScript driver, before the protocol
+is released. Each finding was reproduced by a test that fails on the previous code.
+
+| Finding | Disposition | Remaining boundary |
+| --- | --- | --- |
+| Packets for sessions a sender invents were kept waiting without a bound on the number of sessions, so any sender could fill the receiver's store with 64 packets per invented session for 7 days; a packet larger than a waiting record can hold was stored and made the record unreadable | At most 4 sessions with waiting packets per sender device, as for receiving sessions (section 7.8), each with at most 64 packets; packets over 64 KiB are refused before they are stored; expired sessions, dropped peers and forgotten messages clear the index | A sender with many devices or accounts still gets 4 × 64 packets per device; the service's limits on devices and accounts bound the total |
+
 ## Review areas
 
 - Hybrid identities, signed prekeys, conventional and sender-sealed envelopes, version/suite/context binding.

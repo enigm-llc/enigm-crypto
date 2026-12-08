@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ecpqai_core::device::{Delivery, Device, Peer};
+use ecpqai_core::device::{Delivery, Device, Peer, WAITING_LIFETIME};
 use ecpqai_core::history::Keyring;
 use ecpqai_core::keys::{Owner, ReceiveKey, ReceivePrivateKey, SetupKey, SetupPrivateKey};
 use ecpqai_core::message::{self, Content};
@@ -297,4 +297,59 @@ fn a_restored_store_sends_nothing_on_its_sessions() {
     assert!(!restored.has_session(&bob.peer).unwrap());
     let later = restored.send(&CONVERSATION, message::KEPT, &text(b"3"), to_bob, &[]).unwrap();
     assert_eq!((later.packets.len(), later.missing.len()), (0, 1));
+}
+
+/// A packet for a session the device has never seen, without a setup: anyone can make one.
+fn unknown_packet(sid: u8, n: u32, body: usize) -> Vec<u8> {
+    let mut packet = vec![0x10];
+    packet.extend_from_slice(&[sid; 8]);
+    packet.extend_from_slice(&0u32.to_be_bytes());
+    packet.extend_from_slice(&n.to_be_bytes());
+    packet.extend_from_slice(&[0; 12]);
+    packet.extend(std::iter::repeat_n(0xaa, body));
+    packet
+}
+
+fn hold(to: &mut Party, from: &Peer, sid: u8, n: u32, body: usize, now: u64) -> Option<Error> {
+    let packet = unknown_packet(sid, n, body);
+    let message_id = [(n % 251) as u8, sid, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    to.device.receive(&Delivery { from, conversation_id: &CONVERSATION, message_id: &message_id, content_hash: &[0; 64], packet: &packet }, &to.keys, now).err()
+}
+
+#[test]
+fn packets_kept_waiting_are_limited_per_sender_device() {
+    let directory = Directory::new("waiting-limits");
+    let (alice, mut bob) = (party(&directory, 1), party(&directory, 2));
+    let other = Peer { account_id: alice.peer.account_id.clone(), device_id: [0x33; 16] };
+
+    // Packets of four sessions of one device wait; a fifth session is refused, as the
+    // receiver keeps at most four sessions per sender device (section 7.8).
+    for sid in 1..=4 {
+        assert_eq!(hold(&mut bob, &alice.peer, sid, 0, 32, NOW), Some(Error::Waiting));
+    }
+    assert_eq!(hold(&mut bob, &alice.peer, 5, 0, 32, NOW), Some(Error::Rejected));
+    // A session that already waits takes packets up to its own limit.
+    for n in 1..64 {
+        assert_eq!(hold(&mut bob, &alice.peer, 1, n, 32, NOW), Some(Error::Waiting));
+    }
+    assert_eq!(hold(&mut bob, &alice.peer, 1, 64, 32, NOW), Some(Error::Rejected));
+
+    // Another device has room of its own. A packet too large to be kept is refused before
+    // it is stored, and the session still takes packets afterwards.
+    assert_eq!(hold(&mut bob, &other, 6, 0, 1 << 16, NOW), Some(Error::Rejected));
+    assert_eq!(hold(&mut bob, &other, 6, 1, 32, NOW), Some(Error::Waiting));
+
+    // When the packets have expired, their sessions make room again.
+    assert_eq!(hold(&mut bob, &alice.peer, 5, 0, 32, NOW + WAITING_LIFETIME), Some(Error::Waiting));
+
+    // Forgetting the messages empties the waiting room entirely.
+    bob.device.forget_messages().unwrap();
+    for sid in 11..=14 {
+        assert_eq!(hold(&mut bob, &alice.peer, sid, 0, 32, NOW), Some(Error::Waiting));
+    }
+    assert_eq!(hold(&mut bob, &alice.peer, 15, 0, 32, NOW), Some(Error::Rejected));
+
+    // Dropping the peer takes its waiting packets too, sessions it never set up included.
+    bob.device.drop_peer(&alice.peer).unwrap();
+    assert_eq!(hold(&mut bob, &alice.peer, 15, 0, 32, NOW), Some(Error::Waiting));
 }
