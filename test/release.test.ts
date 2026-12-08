@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { validateReleaseMetadata } from '../scripts/verify-release.mjs';
 const require=createRequire(import.meta.url);
 const metadata=require('../package.json');
@@ -31,4 +32,18 @@ test('final release accepts matching stable metadata and rejects prerelease vers
   const changedLock=structuredClone(finalLock);changedLock.version=version;changedLock.packages[''].version=version;
   assert.throws(()=>validateReleaseMetadata(changed,changedLock,`v${version}`),/final release versions/);
  }
+});
+
+test('npm staging consumes the protected release tarball without rebuilding it', () => {
+ const workflow=readFileSync(new URL('../.github/workflows/publish.yml',import.meta.url),'utf8');
+ assert.match(workflow,/test "\$DISPATCH_REF" = "refs\/tags\/\$RELEASE_TAG"/u);
+ assert.match(workflow,/RELEASE_SHA: \$\{\{ github\.sha \}\}/u);
+ assert.match(workflow,/gh release download "\$RELEASE_TAG" --repo "\$GH_REPO" --dir release/u);
+ assert.match(workflow,/sha256sum --check --strict SHA256SUMS/u);
+ assert.match(workflow,/gh attestation verify "\$1"[\s\S]*--predicate-type "https:\/\/slsa\.dev\/provenance\/v1"[\s\S]*--signer-workflow "\$GH_REPO\/\.github\/workflows\/release\.yml"[\s\S]*--source-ref "refs\/tags\/\$RELEASE_TAG"[\s\S]*--source-digest "\$RELEASE_SHA"/u);
+ assert.match(workflow,/gh attestation verify "\$1"[\s\S]*--predicate-type "https:\/\/cyclonedx\.org\/bom"[\s\S]*--signer-workflow "\$GH_REPO\/\.github\/workflows\/release\.yml"[\s\S]*--source-ref "refs\/tags\/\$RELEASE_TAG"[\s\S]*--source-digest "\$RELEASE_SHA"[\s\S]*--format json/u);
+ assert.match(workflow,/jq -S \. enigm-crypto\.cdx\.json[\s\S]*test "\$count" -ge 1[\s\S]*verificationResult\.statement\.predicate[\s\S]*cmp -s - /u);
+ assert.doesNotMatch(workflow,/actions\/checkout|npm pack|build-ios-native/u);
+ assert.equal(workflow.match(/name: npm-release/gu)?.length,2);
+ assert.match(workflow,/set -- \.\/\*\.tgz[\s\S]*test -f "\$1"[\s\S]*npm stage publish "\$1"/u);
 });

@@ -65,6 +65,7 @@ import {
   verifyRfc6962Inclusion,
   encodeC2spWitnessTimestamp,
   wipe,
+  wipeSession,
 } from "../src/index.ts";
 
 const future = () => Date.now() + 60_000;
@@ -129,14 +130,18 @@ test("key transparency state proofs bind current activation state to a log entry
   const empty = emptyKeyTransparencyStateHash();
   const firstKey = new Uint8Array(32).fill(1);
   const secondKey = new Uint8Array(32).fill(2);
+  const firstEventHash = new Uint8Array(32).fill(11);
+  const secondEventHash = new Uint8Array(32).fill(12);
   const second = keyTransparencyStateNodeHash(
     secondKey,
+    secondEventHash,
     "REVOKE",
     empty,
     empty,
   );
   const root = keyTransparencyStateNodeHash(
     firstKey,
+    firstEventHash,
     "ACTIVATE",
     empty,
     second,
@@ -144,6 +149,7 @@ test("key transparency state proofs bind current activation state to a log entry
   assert.equal(
     verifyKeyTransparencyStateMembership(root, {
       identityKeyId: secondKey,
+      eventHash: secondEventHash,
       action: "REVOKE",
       leftHash: empty,
       rightHash: empty,
@@ -151,6 +157,7 @@ test("key transparency state proofs bind current activation state to a log entry
         {
           side: "RIGHT",
           parentIdentityKeyId: firstKey,
+          parentEventHash: firstEventHash,
           parentAction: "ACTIVATE",
           siblingHash: empty,
         },
@@ -161,6 +168,26 @@ test("key transparency state proofs bind current activation state to a log entry
   assert.equal(
     verifyKeyTransparencyStateMembership(root, {
       identityKeyId: secondKey,
+      eventHash: secondEventHash,
+      action: "REVOKE",
+      leftHash: empty,
+      rightHash: empty,
+      path: [
+        {
+          side: "RIGHT",
+          parentIdentityKeyId: firstKey,
+          parentEventHash: new Uint8Array(32).fill(99),
+          parentAction: "ACTIVATE",
+          siblingHash: empty,
+        },
+      ],
+    }),
+    false,
+  );
+  assert.equal(
+    verifyKeyTransparencyStateMembership(root, {
+      identityKeyId: secondKey,
+      eventHash: secondEventHash,
       action: "ACTIVATE",
       leftHash: empty,
       rightHash: empty,
@@ -168,6 +195,7 @@ test("key transparency state proofs bind current activation state to a log entry
         {
           side: "RIGHT",
           parentIdentityKeyId: firstKey,
+          parentEventHash: firstEventHash,
           parentAction: "ACTIVATE",
           siblingHash: empty,
         },
@@ -192,8 +220,10 @@ test("key transparency state proofs bind current activation state to a log entry
   );
 
   const vectorKey = new Uint8Array(32).fill(3);
+  const vectorEventHash = new Uint8Array(32).fill(5);
   const vectorRoot = keyTransparencyStateNodeHash(
     vectorKey,
+    vectorEventHash,
     "ACTIVATE",
     empty,
     empty,
@@ -202,19 +232,23 @@ test("key transparency state proofs bind current activation state to a log entry
     Buffer.from(empty).toString("base64"),
     "3qO/NC5H5yNmSljrmFOgbIfUMRdbFHaztSrXtJww/1g=",
   );
+  // v3 state-node known answer, computed independently of this library as
+  // SHA-256(frame("enigm-key-transparency-state-node-v3", key, eventHash, 0x01, empty, empty)),
+  // where frame prefixes each part with its u32 big-endian length.
   assert.equal(
     Buffer.from(vectorRoot).toString("base64"),
-    "k9FSqu6D06PTXvaNS1N8I8oY4s6wWaSHWivkXgfq73I=",
+    "eLOZUJY3qq+5cTGuw9IwHzYvPq0F6PZwWtB6CtOqLJY=",
   );
-
   const conflictingActive = keyTransparencyStateNodeHash(
     secondKey,
+    firstEventHash,
     "ACTIVATE",
     empty,
     empty,
   );
   const conflictingRoot = keyTransparencyStateNodeHash(
     secondKey,
+    secondEventHash,
     "REVOKE",
     conflictingActive,
     empty,
@@ -222,6 +256,7 @@ test("key transparency state proofs bind current activation state to a log entry
   assert.equal(
     verifyKeyTransparencyStateMembership(conflictingRoot, {
       identityKeyId: secondKey,
+      eventHash: secondEventHash,
       action: "REVOKE",
       leftHash: conflictingActive,
       rightHash: empty,
@@ -232,6 +267,7 @@ test("key transparency state proofs bind current activation state to a log entry
   assert.equal(
     verifyKeyTransparencyStateMembership(conflictingRoot, {
       identityKeyId: secondKey,
+      eventHash: firstEventHash,
       action: "ACTIVATE",
       leftHash: empty,
       rightHash: empty,
@@ -239,6 +275,7 @@ test("key transparency state proofs bind current activation state to a log entry
         {
           side: "LEFT",
           parentIdentityKeyId: secondKey,
+          parentEventHash: secondEventHash,
           parentAction: "REVOKE",
           siblingHash: empty,
         },
@@ -250,18 +287,51 @@ test("key transparency state proofs bind current activation state to a log entry
   const oversizedPath = Array.from({ length: 257 }, () => ({
     side: "LEFT" as const,
     parentIdentityKeyId: new Uint8Array(32).fill(3),
+    parentEventHash: new Uint8Array(32).fill(4),
     parentAction: "ACTIVATE" as const,
     siblingHash: empty,
   }));
   assert.equal(
     verifyKeyTransparencyStateMembership(vectorRoot, {
       identityKeyId: vectorKey,
+      eventHash: vectorEventHash,
       action: "ACTIVATE",
       leftHash: empty,
       rightHash: empty,
       path: oversizedPath,
     }),
     false,
+  );
+
+  const laterActivationHash = new Uint8Array(32).fill(13);
+  const laterActivationRoot = keyTransparencyStateNodeHash(
+    secondKey,
+    laterActivationHash,
+    "ACTIVATE",
+    empty,
+    empty,
+  );
+  assert.equal(
+    verifyKeyTransparencyStateMembership(laterActivationRoot, {
+      identityKeyId: secondKey,
+      eventHash: firstEventHash,
+      action: "ACTIVATE",
+      leftHash: empty,
+      rightHash: empty,
+      path: [],
+    }),
+    false,
+  );
+  assert.equal(
+    verifyKeyTransparencyStateMembership(laterActivationRoot, {
+      identityKeyId: secondKey,
+      eventHash: laterActivationHash,
+      action: "ACTIVATE",
+      leftHash: empty,
+      rightHash: empty,
+      path: [],
+    }),
+    true,
   );
 });
 
@@ -504,6 +574,80 @@ test("device session supports bounded out-of-order delivery and rejects replay",
   bob = openedSecond.next;
   assert.equal(new TextDecoder().decode(openedSecond.plaintext), "one");
   assert.throws(() => sessionDecrypt(bob, first.message, context), /Replayed/);
+});
+
+test("session successors own secrets across predecessor wipes", () => {
+  const root = new Uint8Array(32).fill(29);
+  const context = utf8("conversation:owned-session-state");
+  let initiator = initializeSession(root, context, "initiator");
+  let responder = initializeSession(root, context, "responder");
+
+  const first = sessionEncrypt(initiator, utf8("zero"), context);
+  assert.notStrictEqual(first.next.rootKey, initiator.rootKey);
+  assert.notStrictEqual(first.next.receive.chainKey, initiator.receive.chainKey);
+  wipeSession(initiator);
+  initiator = first.next;
+
+  const second = sessionEncrypt(initiator, utf8("one"), context);
+  wipeSession(initiator);
+  initiator = second.next;
+  const third = sessionEncrypt(initiator, utf8("two"), context);
+  wipeSession(initiator);
+  initiator = third.next;
+
+  const openedThird = sessionDecrypt(responder, third.message, context);
+  assert.notStrictEqual(openedThird.next.rootKey, responder.rootKey);
+  assert.notStrictEqual(openedThird.next.send.chainKey, responder.send.chainKey);
+  wipeSession(responder);
+  responder = openedThird.next;
+  assert.equal(new TextDecoder().decode(openedThird.plaintext), "two");
+  assert.equal(responder.skipped.length, 2);
+
+  const reply = sessionEncrypt(responder, utf8("reply"), context);
+  assert.notStrictEqual(reply.next.rootKey, responder.rootKey);
+  assert.notStrictEqual(reply.next.receive.chainKey, responder.receive.chainKey);
+  assert.notStrictEqual(
+    reply.next.skipped[0]!.messageKey,
+    responder.skipped[0]!.messageKey,
+  );
+  assert.notStrictEqual(
+    reply.next.skipped[1]!.messageKey,
+    responder.skipped[1]!.messageKey,
+  );
+  wipeSession(responder);
+  responder = reply.next;
+
+  const openedReply = sessionDecrypt(initiator, reply.message, context);
+  wipeSession(initiator);
+  initiator = openedReply.next;
+  assert.equal(new TextDecoder().decode(openedReply.plaintext), "reply");
+
+  const retainedSkippedKey = responder.skipped[1]!.messageKey;
+  const openedFirst = sessionDecrypt(responder, first.message, context);
+  assert.equal(openedFirst.next.skipped.length, 1);
+  assert.notStrictEqual(openedFirst.next.rootKey, responder.rootKey);
+  assert.notStrictEqual(openedFirst.next.send.chainKey, responder.send.chainKey);
+  assert.notStrictEqual(openedFirst.next.receive.chainKey, responder.receive.chainKey);
+  assert.notStrictEqual(openedFirst.next.skipped[0]!.messageKey, retainedSkippedKey);
+  wipeSession(responder);
+  responder = openedFirst.next;
+  assert.equal(new TextDecoder().decode(openedFirst.plaintext), "zero");
+
+  const openedSecond = sessionDecrypt(responder, second.message, context);
+  wipeSession(responder);
+  responder = openedSecond.next;
+  assert.equal(new TextDecoder().decode(openedSecond.plaintext), "one");
+  assert.equal(responder.skipped.length, 0);
+
+  wipe(
+    root,
+    openedThird.plaintext,
+    openedReply.plaintext,
+    openedFirst.plaintext,
+    openedSecond.plaintext,
+  );
+  wipeSession(initiator);
+  wipeSession(responder);
 });
 
 test("retained rekey state cannot reconstruct an erased directional chain", () => {

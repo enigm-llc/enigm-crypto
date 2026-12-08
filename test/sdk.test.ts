@@ -174,6 +174,8 @@ test("a one-time key cannot be pending for two sessions", async () => {
 
 test('attachment size limits reject before entropy and bound authenticated decoding', () => {
  let calls=0;const random=(length:number)=>{calls++;return entropy(length);};
+ assert.throws(()=>encryptEnigmAttachment(new Uint8Array(8*1024*1024+1),random),/size limit/);
+ assert.equal(calls,0);
  assert.throws(()=>encryptEnigmAttachment(Uint8Array.of(1,2),random,{maximumPlaintextBytes:1}),/size limit/);
  assert.equal(calls,0);
  const sealed=encryptEnigmAttachment(Uint8Array.of(255),random,{maximumPlaintextBytes:1});

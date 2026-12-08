@@ -31,14 +31,17 @@ loading the complete history.
 
 An inclusion proof only establishes that an activation or revocation was recorded at some point.
 It does not establish the current status by itself. Use `keyTransparencyStateNodeHash` to construct
-an authenticated ordered map keyed by opaque identity commitments. Store the node action and child
-hashes, and commit the resulting root with `keyTransparencyLogEntry`.
+an authenticated ordered map keyed by opaque identity commitments. Store the exact event payload
+commitment with the node action and child hashes, and commit the resulting root with
+`keyTransparencyLogEntry`. The payload commitment prevents a later activation of the same key from
+authenticating an older account/device binding. This event-bound node is the v3 state transcript;
+proof producers must regenerate current-state roots and include each parent event commitment.
 
 For an identity lookup, verify:
 
 - inclusion of the requested activation entry;
 - inclusion of the latest entry that anchors the current-state root;
-- an `ACTIVATE` membership proof against that exact root;
+- an `ACTIVATE` membership proof for that exact activation event against that exact root;
 - one common signed checkpoint and witness policy for both inclusion proofs.
 
 `verifyKeyTransparencyStateMembership` verifies the portable proof. Tree balancing, transactional

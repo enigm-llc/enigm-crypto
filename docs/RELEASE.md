@@ -2,8 +2,9 @@
 
 ## Release policy
 
-`1.0.0` is the planned first final release, distributed under Apache-2.0 with bundled Noble MIT
-notices. It remains unreleased while development and validation are incomplete. The public npm
+Releases are distributed under Apache-2.0 with bundled Noble MIT notices. `1.0.0` was tagged with a
+GitHub release only and is superseded; `1.0.1` is the next planned release and remains unreleased
+while validation is incomplete. A published tag is never moved or reused: fixes ship as a new version. The public npm
 registry is `https://registry.npmjs.org`; final releases use the `latest` dist-tag. The workflows
 reject prerelease versions and versions below 1.0.0.
 
@@ -17,10 +18,10 @@ The repository prepares two processes:
 
 - `release.yml` validates a version-matching tag on main, verifies/builds the package, attests the
   tarball and SBOM, and creates a GitHub release with those artifacts.
-- `publish.yml` is manually dispatched for a reviewed version-matching tag on main. It rebuilds
-  with the locked dependencies, runs the release checks, verifies the downloaded checksum,
-  attests the exact tarball/SBOM, then submits that tarball through npm trusted publishing to
-  the staging area. It does not directly make the candidate version public.
+- `publish.yml` is manually dispatched for a reviewed version-matching tag on main. It downloads
+  the protected GitHub release assets without rebuilding them, verifies their recorded checksums,
+  the tarball's `release.yml` provenance and that the SBOM equals the SBOM `release.yml` attested, then submits that exact tarball through npm trusted
+  publishing to the staging area. It does not directly make the candidate version public.
 
 No workflow is run merely by editing this document. Do not dispatch staging, create a tag,
 merge a release commit or approve a package without release authorization.
@@ -74,13 +75,23 @@ npm run release:check
 npm run pack:verify
 npm run --silent sbom > enigm-crypto.cdx.json
 npm pack --dry-run
-node scripts/verify-release.mjs --tag v1.0.0
+node scripts/verify-release.mjs --tag v1.0.1
+# Native engine and iOS bridge (macOS, Rust 1.99.0):
+npm run test:native
+npm run test:bridge
+npm run test:jsi-bridge
+bash scripts/test-native-build-isolation.sh
+cargo +1.99.0 install cargo-audit --version 0.23.0 --locked
+cargo +1.99.0 audit --file native/Cargo.lock
 ```
 
 `test:package` checks the tarball's ESM/CJS/React Native imports, modular exports, TypeScript
 consumer declarations, real offline npm installation and shipped examples. `release:check`
 checks manifest/lock identity, public file allowlist, documentation links/content and bundled
-licenses. `pack:verify` performs two clean output rebuilds under the same locked toolchain and
+licenses. Private names that must never ship are not stored in this repository: the
+`ENIGM_PRIVATE_MARKERS` repository secret (comma-separated) supplies them, and the release
+workflow sets `ENIGM_REQUIRE_PRIVATE_MARKERS=1` so a missing secret fails the release instead of
+skipping the check; staging publishes only that verified, attested tarball. `pack:verify` performs two clean output rebuilds under the same locked toolchain and
 compares tarball SHA-256 values; it does not prove equivalence across arbitrary toolchains.
 
 Only public docs, examples, source, compiled code/declarations and licenses may ship. Internal
@@ -117,8 +128,9 @@ published version. A wrong public release requires a new version and an appropri
 
 ## iOS native framework
 
-`ios/EnigmCryptoNative.xcframework` is a build output, never committed. The release and staging
-workflows build it in the `ios-native` job (macOS, pinned Rust 1.99.0) after the shared
-JS→Rust vectors pass, then the packing job downloads it and refuses to pack without it, so the
-attested tarball always contains the reviewed native engine. A tarball without the framework
-still works (the library falls back to its JavaScript engine) but must not be published.
+`ios/EnigmCryptoNative.xcframework` is a build output, never committed. The release workflow builds
+it in the `ios-native` job (macOS, pinned Rust 1.99.0) after the shared JS→Rust vectors pass, then
+the packing job downloads it and refuses to pack without it, so the attested tarball always contains
+the reviewed native engine. The staging workflow consumes that protected tarball without rebuilding
+the framework. A tarball without the framework still works (the library falls back to its JavaScript
+engine) but must not be published.

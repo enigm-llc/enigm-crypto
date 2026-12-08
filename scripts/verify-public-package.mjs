@@ -12,15 +12,27 @@ const description = JSON.parse(execFileSync(process.execPath,
   [npmCli, 'pack', '--dry-run', '--ignore-scripts', '--json'], { cwd: root, encoding: 'utf8' }));
 const files = description[0].files.map(file => file.path);
 const roots = new Set(manifest.files);
-const privateAutomationMarker = String.fromCodePoint(99, 111, 100, 101, 120);
+// Private names that must never ship are kept out of this public repository: CI passes them as
+// the ENIGM_PRIVATE_MARKERS secret (comma-separated). Release workflows set
+// ENIGM_REQUIRE_PRIVATE_MARKERS=1 so a missing secret fails closed instead of skipping the check.
+const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&');
+const privateMarkers = (process.env.ENIGM_PRIVATE_MARKERS ?? '')
+  .split(',').map(value => value.trim()).filter(Boolean);
+if (privateMarkers.length === 0) {
+  if (process.env.ENIGM_REQUIRE_PRIVATE_MARKERS === '1') throw new Error('ENIGM_PRIVATE_MARKERS is required for release verification.');
+  console.warn('ENIGM_PRIVATE_MARKERS is not set: private-name checks are skipped (allowed outside release workflows).');
+}
+const privateMarkerPattern = privateMarkers.map(escapeRegExp).join('|');
+const privatePathPattern = privateMarkerPattern ? `|\\.?(?:${privateMarkerPattern})` : '';
+const privateTextPattern = privateMarkerPattern ? `${privateMarkerPattern}|` : '';
 for (const file of files) {
   assert(file === 'package.json' || [...roots].some(allowed => file === allowed || file.startsWith(`${allowed}/`)), `Unexpected public file: ${file}`);
-  assert(!new RegExp(String.raw`(^|\/)(node_modules|\.git|\.env[^/]*|test|tests|scripts|superpowers|\.superpowers|\.${privateAutomationMarker})(\/|$)`, 'u').test(file), `Internal payload: ${file}`);
+  assert(!new RegExp(String.raw`(^|\/)(node_modules|\.git|\.env[^/]*|test|tests|scripts|superpowers|\.superpowers${privatePathPattern})(\/|$)`, 'iu').test(file), `Internal payload: ${file}`);
 }
 for (const required of ['README.md', 'LICENSE', 'NOTICE', 'SECURITY.md', 'CHANGELOG.md', 'THIRD-PARTY-LICENSES.txt', 'docs/PRIVACY.md', 'docs/SECURITY-ASSESSMENT.md']) {
   assert(files.includes(required), `Missing public document: ${required}`);
 }
-const internalLanguage = new RegExp(String.raw`\b(?:${privateAutomationMarker}|ChatGPT|OpenAI|superpowers|agentic|SKILL\.md)\b|\/Users\/|\/Desktop\/projects\/`, 'iu');
+const internalLanguage = new RegExp(String.raw`\b(?:${privateTextPattern}ChatGPT|OpenAI|superpowers|agentic|SKILL\.md)\b|\/Users\/|\/Desktop\/projects\/`, 'iu');
 const documents = files.filter(file => file.endsWith('.md'));
 await Promise.all(documents.map(async file => {
   const text = await readFile(join(root, file), 'utf8');

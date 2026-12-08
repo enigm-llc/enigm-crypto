@@ -1,6 +1,70 @@
 # Changelog
 
-## 1.0.0 — Unreleased
+## 1.0.1 — Unreleased
+
+Security release. `1.0.0` was tagged and attached to a GitHub release but never published to npm;
+its iOS JSI bridge accepted non-finite view bounds and it is not supported.
+
+**Breaking:** the message client now refuses to start a session without a verified key-transparency
+proof. Integrators upgrading from `1.0.0` must pass `transparency` to `createEnigmMessageClient` and a
+`transparencyProof` for every recipient device without an established session. Key-transparency
+current-state roots and membership proofs use the event-bound v3 state-node transcript: proof
+producers must regenerate them and include `eventPayloadCommitment` and each
+`parentEventPayloadCommitment`. Attachments default to an 8 MiB limit (previously 50 MiB); hosts
+that need larger files pass `maximumPlaintextBytes` explicitly (up to 128 MiB). Message key packets
+now carry account-scoped `a1-` session ids, which earlier clients cannot read: deploy readers first.
+
+- Harden the iOS JSI bridge: reject non-finite, fractional, negative and out-of-range
+  `byteOffset`/`byteLength` values (NaN previously bypassed the bounds check) and read every
+  argument before taking any native pointer, so JavaScript getters cannot detach or shrink a
+  buffer already handed to native code. The bounds check is unit-tested under sanitizers in CI.
+- Run the shipped JSI binding inside a real Hermes runtime (pinned, checksum-verified React Native
+  0.77.3 artifact) with the native engine under sanitizers in CI and release gates; the binding now
+  lives in `ios/EnigmCryptoJSI.h`, shared by the TurboModule and the test harness.
+- **Breaking:** `createEnigmMessageClient` requires a `transparency` verifier for its log key, and
+  `encryptMessage` verifies each new recipient's `transparencyProof` with fresh witness quorum
+  (binding `identityKeyId` to `userId`/`deviceId`) before sealing a session. A compromised directory
+  can no longer substitute a recipient identity when the host skips verification.
+- Address device sessions by both accounts and both devices (`a1-` session ids) and record the
+  recipient account, device and identity of each session. Previously sessions were keyed by device
+  ids only, so a message to another account's device with a colliding id reused the existing
+  session of a different recipient. Packets addressed to another account are rejected; messages
+  from device-only sessions stay readable only with an authenticated sender, and peers
+  re-establish a session with a prekey once.
+- Store witnessed identity trust inside the transparency checkpoint record, written once with the
+  checkpoint it was established under. Checkpoint and trust were two writes, so an interruption
+  could leave trust without its checkpoint (or the reverse); a trust record without a checkpoint
+  now grants nothing. Legacy separate trust records are still read, and a reset first moves them
+  under the checkpoint so an interrupted reset stays consistent and can be retried.
+- Session transitions return states that own every retained secret: wiping a predecessor state, as
+  callers do after each transition, previously zeroed the successor's root, receive-chain and
+  skipped-message keys, leaving predictable keys and breaking later decryption.
+- Bind key-transparency state nodes and proof paths to exact event payload commitments (v3 node
+  transcript), so a later activation of the same key cannot authenticate an older revoked
+  account/device binding. A known-answer vector for the v3 node, computed independently, is tested.
+- Lower the default attachment limit to 8 MiB and decode legacy UTF-8 base64 attachments without
+  whole-payload string copies; a differential test over 400,000 inputs matched the previous decoder.
+- npm staging (`publish.yml`) no longer rebuilds the package: it downloads the GitHub release
+  tarball, checks `SHA256SUMS`, requires SLSA provenance from `release.yml` for the requested tag
+  and commit, and requires the SBOM to equal the SBOM `release.yml` attested before handing that
+  exact tarball to npm trusted publishing.
+- Update `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620, AVX-512 backend on x86_64; the shipped
+  iOS aarch64 framework did not use that backend). `cargo audit` now gates CI and releases, and the
+  iOS build runs cargo with an allowlisted environment (no RUSTFLAGS, RUSTC_WRAPPER or CARGO_*
+  variables) and refuses to build when a Cargo config file exists in CARGO_HOME, next to the crate
+  or in any ancestor directory; `scripts/test-native-build-isolation.sh` proves each case.
+- Update the native test-only dependency `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650);
+  it parses the shared test vectors and is not part of the shipped framework.
+- Add `verifySecureStateStoreConformance` and `verifyDeviceKeyStoreConformance`, shipped checks
+  that hosts run against production adapters on device (atomic replacement, per-account
+  serialization, lock release, ownership of every private key buffer, reservation before
+  consumption, idempotent one-time key claims), and
+  document the crash, cross-process and backup-restore procedures they cannot cover.
+- Document which privacy and security statements this release supports, the claims it does not
+  (metadata hiding, anonymity, certification, forward secrecy for recoverable history), and host
+  retention and correlation limits.
+
+## 1.0.0 — 2026-11-26 (GitHub release only; superseded by 1.0.1)
 
 - Normalize generated bundles to remove the no-op HMAC clone self-assignment and the
   unreachable engine override left after test-hook tree shaking. Cryptographic source,

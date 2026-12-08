@@ -10,6 +10,7 @@ import {
   signC2spCheckpoint,
 } from "../../src/index.ts";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { c2spCheckpointText, encodeC2spWitnessTimestamp } from "../../src/protocols/transparency-log.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 
 import type { EnigmTransparencyProof } from "../../src/sdk/index.ts";
@@ -19,9 +20,16 @@ const base64 = (value: Uint8Array): string =>
 const bindingSecretKey = new Uint8Array(32).fill(11);
 const bindingDomain = "enigm-key-transparency-binding-v2";
 
+export type ProofSubject = {
+  accountId: string;
+  deviceId: string;
+  identityKey: Uint8Array;
+};
 export const buildProof = (
   treeSize: 1 | 2 = 1,
-  anchorByte = 7
+  anchorByte = 7,
+  subject?: ProofSubject,
+  currentStateEventPayload?: Uint8Array
 ): {
   expectedAccountId: string;
   expectedDeviceId: string;
@@ -29,7 +37,7 @@ export const buildProof = (
   proof: EnigmTransparencyProof;
   consistencyFromOne: string[];
 } => {
-  const identityKey = new Uint8Array(32).fill(9);
+  const identityKey = subject?.identityKey ?? new Uint8Array(32).fill(9);
   const identityCommitment = sha256(
     new Uint8Array([
       ...Buffer.from("enigm-key-transparency-identity-v2\0", "utf8"),
@@ -47,14 +55,27 @@ export const buildProof = (
     occurredAt: 1_100,
   };
   const empty = emptyKeyTransparencyStateHash();
-  const stateRoot = keyTransparencyStateNodeHash(
+  const eventPayload = keyTransparencyEventHash(event);
+  const activationStateRoot = keyTransparencyStateNodeHash(
     identityCommitment,
+    eventPayload,
     "ACTIVATE",
     empty,
     empty
   );
-  const entry = keyTransparencyLogEntry(event, stateRoot);
-  const anchorPayload = new Uint8Array(32).fill(anchorByte);
+  const stateEventPayload =
+    treeSize === 2 && currentStateEventPayload
+      ? currentStateEventPayload
+      : eventPayload;
+  const stateRoot = keyTransparencyStateNodeHash(
+    identityCommitment,
+    stateEventPayload,
+    "ACTIVATE",
+    empty,
+    empty
+  );
+  const entry = keyTransparencyLogEntry(event, activationStateRoot);
+  const anchorPayload = currentStateEventPayload ?? new Uint8Array(32).fill(anchorByte);
   const anchorEntry = keyTransparencyLogEntryFromPayload(
     anchorPayload,
     stateRoot
@@ -76,8 +97,8 @@ export const buildProof = (
     sequence: 1,
     leafIndex: 0,
     eventCommitment: base64(entry),
-    eventPayloadCommitment: base64(keyTransparencyEventHash(event)),
-    stateRoot: base64(stateRoot),
+    eventPayloadCommitment: base64(eventPayload),
+    stateRoot: base64(activationStateRoot),
     treeSize,
     rootHash: base64(rootHash),
     inclusionProof: rfc6962InclusionProof(entries, 0).map(base64),
@@ -99,8 +120,8 @@ export const buildProof = (
           signedCheckpoint,
           witnessCosignatures: [],
         };
-  const expectedAccountId = "user-a";
-  const expectedDeviceId = "device-a-00000001";
+  const expectedAccountId = subject?.accountId ?? "user-a";
+  const expectedDeviceId = subject?.deviceId ?? "device-a-00000001";
   const identityKeyId = base64(identityKey);
   const accountCommitment = base64(event.accountCommitment);
   const deviceCommitment = base64(event.deviceCommitment);
@@ -139,6 +160,7 @@ export const buildProof = (
       stateAnchor,
       stateMembership: {
         identityKeyCommitment: base64(identityCommitment),
+        eventPayloadCommitment: base64(stateEventPayload),
         action: "ACTIVATE",
         leftHash: base64(empty),
         rightHash: base64(empty),
@@ -146,4 +168,34 @@ export const buildProof = (
       },
     },
   };
+};
+
+/** Fixed clock for witness freshness in tests (the cosignature timestamp below, in ms). */
+export const WITNESS_NOW_MS = 1_800_000_000_000;
+/** Adds one fresh witness cosignature to a proof and returns that witness's configuration. */
+export const witnessed = (fixture: ReturnType<typeof buildProof>) => {
+  const secret = new Uint8Array(32).fill(12);
+  const publicKey = ed25519.getPublicKey(secret);
+  const name = "witness.test/v1";
+  const timestamp = WITNESS_NOW_MS / 1000;
+  const checkpoint = {
+    origin: "keys.localhost/v1",
+    size: fixture.proof.treeSize,
+    rootHash: new Uint8Array(Buffer.from(fixture.proof.rootHash, "base64")),
+  };
+  const keyId = sha256(
+    new Uint8Array([...Buffer.from(name, "utf8"), 10, 4, ...publicKey])
+  ).slice(0, 4);
+  const signature = ed25519.sign(
+    new TextEncoder().encode(
+      `cosignature/v1\ntime ${timestamp}\n${c2spCheckpointText(checkpoint)}`
+    ),
+    secret
+  );
+  const line = `— ${name} ${base64(
+    new Uint8Array([...keyId, ...encodeC2spWitnessTimestamp(timestamp), ...signature])
+  )}\n`;
+  fixture.proof.witnessCosignatures = [line];
+  fixture.proof.stateAnchor.witnessCosignatures = [line];
+  return { name, publicKey: base64(publicKey) };
 };

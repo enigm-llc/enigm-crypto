@@ -14,10 +14,11 @@ import {
 
 const sessions = createEnigmSessionClient({ store: secureStore, randomSource });
 const device = createEnigmDeviceClient({ store: deviceKeys, randomSource });
-const messages = createEnigmMessageClient({ sessions, device, randomSource, logPublicKey });
 const transparency = createEnigmTransparencyVerifier({
   store: secureStore, logPublicKey, origin, witnesses, quorum, fetchConsistencyProof,
 });
+// The message client refuses to seal a new session without a verified transparency proof.
+const messages = createEnigmMessageClient({ sessions, device, randomSource, logPublicKey, transparency });
 ```
 
 The variables above are host adapters/configuration described in [ADAPTERS.md](ADAPTERS.md).
@@ -78,15 +79,22 @@ has verified the binding and opened the matching authenticated bootstrap root.
 
 ## Message flow
 
-After verifying the recipient's complete current identity proof and signed public prekey, obtain
-an authenticated sender binding for the exact account/device/identity. The binding service is
-trusted for that mapping and knows it; this profile does not conceal participants from the server.
+The message client needs a key-transparency verifier for the same log key. For every recipient device
+without an established session, supply its identity, signed prekey bundle, `identityKeyId` and full
+`transparencyProof`: the SDK verifies the proof with fresh witness quorum and refuses to seal the
+session otherwise. Obtain an authenticated sender binding for the exact account/device/identity.
+The binding service is trusted for that mapping and knows it; this profile does not conceal
+participants from the server.
 
 ```ts
+const transparency = createEnigmTransparencyVerifier({
+  store, logPublicKey, origin, witnesses, quorum, fetchConsistencyProof,
+});
+const messages = createEnigmMessageClient({ device, sessions, randomSource, logPublicKey, transparency });
 const encrypted = await messages.encryptMessage({
   accountId, conversationId, messageId, senderDeviceId, senderBinding, plaintext,
   targets: [{ userId: recipientAccountId, deviceId: recipientDeviceId,
-    encodedIdentity, encodedBundle, identityKeyId }],
+    encodedIdentity, encodedBundle, identityKeyId, transparencyProof }],
 });
 // Send encrypted through the host's authenticated transport.
 const opened = await messages.decryptMessage({
@@ -95,10 +103,20 @@ const opened = await messages.decryptMessage({
 });
 ```
 
+Device sessions are addressed by both accounts and both devices (`a1-` session ids), so devices of
+different accounts never share a session even when their identifiers collide, and each session
+records the recipient account, device and identity it was sealed to; reusing it for a different
+identity is refused. `needsMessageSession(accountId, conversationId, senderDeviceId,
+recipientDeviceId, recipientAccountId)` reports whether a target needs prekey material and a proof;
+without `recipientAccountId` it always answers `true`. Packets for another account are rejected.
+Messages from sessions created before this scheme (device-only ids) remain readable only with an
+authenticated sender; new messages always use account-scoped sessions, so existing peers re-establish
+a session with a prekey once.
+
 This is an integration outline: adapter variables are deliberately host-supplied. For a complete
-runnable example with volatile stores, generated keys and simulated out-of-band trust, use
-[`examples/messages.ts`](../examples/messages.ts). Production must replace that trust setup with
-verified identity/transparency lookup. Serialize full encrypt/receive operations where native
+runnable example with volatile stores, generated keys and a simulated log and witness, use
+[`examples/messages.ts`](../examples/messages.ts). Production must obtain proofs from its
+authenticated transparency service and independently operated witnesses. Serialize full encrypt/receive operations where native
 prekey lifecycle can overlap, and do not acknowledge delivery until persistence succeeds.
 
 ## State, groups and recovery

@@ -79,8 +79,8 @@ test('transparency trust configuration is immutable after verifier construction'
 test('oversized and malformed identity proofs cannot write trust',async()=>{
  for(const mutate of [
   (proof:ReturnType<typeof buildProof>['proof'])=>{proof.inclusionProof=Array(64).fill(encodeBase64(new Uint8Array(32)));},
-  (proof:ReturnType<typeof buildProof>['proof'])=>{proof.stateMembership.path=Array(129).fill({side:'LEFT',parentIdentityKeyCommitment:encodeBase64(new Uint8Array(32)),parentAction:'ACTIVATE',siblingHash:encodeBase64(new Uint8Array(32))});},
-  (proof:ReturnType<typeof buildProof>['proof'])=>{proof.stateMembership.path=[{side:'INVALID',parentIdentityKeyCommitment:encodeBase64(new Uint8Array(32)),parentAction:'ACTIVATE',siblingHash:encodeBase64(new Uint8Array(32))}];},
+  (proof:ReturnType<typeof buildProof>['proof'])=>{proof.stateMembership.path=Array(129).fill({side:'LEFT',parentIdentityKeyCommitment:encodeBase64(new Uint8Array(32)),parentEventPayloadCommitment:encodeBase64(new Uint8Array(32)),parentAction:'ACTIVATE',siblingHash:encodeBase64(new Uint8Array(32))});},
+  (proof:ReturnType<typeof buildProof>['proof'])=>{proof.stateMembership.path=[{side:'INVALID',parentIdentityKeyCommitment:encodeBase64(new Uint8Array(32)),parentEventPayloadCommitment:encodeBase64(new Uint8Array(32)),parentAction:'ACTIVATE',siblingHash:encodeBase64(new Uint8Array(32))}];},
  ]) {
   const {verifier,rows}=setup();const fixture=buildProof();mutate(fixture.proof);
   await assert.rejects(verifier.verifyIdentity({accountId:'local',...fixture}));assert.equal(rows.size,0);
@@ -90,8 +90,18 @@ test('trust capacity and failed checkpoint persistence reject acceptance',async(
  const fixture=buildProof();const witness=witnessed(fixture);
  const {verifier,rows}=setup({witnesses:[witness],quorum:1,now:()=>1_800_000_000_000});
  const identities=Array.from({length:4096},(_,n)=>{const value=new Uint8Array(32);new DataView(value.buffer).setUint32(0,n);return encodeBase64(value);});
- rows.set(`trust:${Buffer.from(sha256(utf8('local'))).toString('hex')}`,JSON.stringify(identities));
- const before=JSON.stringify([...rows]);
+ // Establish a checkpoint, then fill trust to capacity with other identities in both storage
+ // layouts: inside the checkpoint record, and the legacy separate trust row.
+ await verifier.verifyIdentity({accountId:'local',...fixture});
+ const checkpointKey=[...rows.keys()].find((key)=>key.startsWith('checkpoint:'))!;
+ const trustKey=`trust:${Buffer.from(sha256(utf8('local'))).toString('hex')}`;
+ const checkpoint=JSON.parse(rows.get(checkpointKey)!);
+ rows.set(checkpointKey,JSON.stringify({...checkpoint,trustedIdentities:identities}));
+ let before=JSON.stringify([...rows]);
+ await assert.rejects(verifier.verifyIdentity({accountId:'local',...fixture}),/TRUSTED_IDENTITY_CAPACITY/);assert.equal(JSON.stringify([...rows]),before);
+ const {trustedIdentities:_trusted,...legacyCheckpoint}=checkpoint;
+ rows.set(checkpointKey,JSON.stringify(legacyCheckpoint));rows.set(trustKey,JSON.stringify(identities));
+ before=JSON.stringify([...rows]);
  await assert.rejects(verifier.verifyIdentity({accountId:'local',...fixture}),/TRUSTED_IDENTITY_CAPACITY/);assert.equal(JSON.stringify([...rows]),before);
  const failed=setup({store:{read:async()=>null,write:async()=>{throw new Error('storage unavailable');},delete:async()=>{},exclusive:async<T>(_id:string,action:()=>Promise<T>)=>action()}});
  await assert.rejects(failed.verifier.verifyIdentity({accountId:'local',...buildProof()}),/storage unavailable/);
@@ -138,4 +148,45 @@ test('required fresh quorum cannot be satisfied by a zero-witness configuration'
  assert.equal(rows.size,0);
  const witness={name:'witness.test/v1',publicKey:'Zr5+Myx6RTMyvZ0Kf32wVfXF7xoGraZtmLOftoEMRzo='};
  assert.throws(()=>setup({witnesses:Array.from({length:16},(_,i)=>({...witness,name:`witness-${i}`})),quorum:1}),/INVALID_WITNESS_CONFIGURATION/);
+});
+
+test('trust is stored with its checkpoint and never survives without it',async()=>{
+ const fixture=buildProof();const witness=witnessed(fixture);
+ const trustKey=`trust:${Buffer.from(sha256(utf8('local'))).toString('hex')}`;
+ const {verifier,rows}=setup({witnesses:[witness],quorum:1,now:()=>1_800_000_000_000});
+ await verifier.verifyIdentity({accountId:'local',...fixture});
+ // One record holds the checkpoint and the trust it established: no separate write can be lost.
+ assert.equal(rows.size,1);assert.ok([...rows.keys()][0]!.startsWith('checkpoint:'));
+ const checkpointKey=[...rows.keys()][0]!;
+ const trusted=JSON.parse(rows.get(checkpointKey)!).trustedIdentities as string[];
+ assert.deepEqual(trusted,[fixture.proof.event.identityKeyCommitment]);
+ // A legacy trust row whose checkpoint is gone (an interrupted reset) grants no trust: without
+ // fresh witnesses the identity is refused instead of accepted as previously trusted.
+ rows.delete(checkpointKey);rows.set(trustKey,JSON.stringify(trusted));
+ const stale=setup({witnesses:[witness],quorum:1,now:()=>1_800_000_000_000+86_401_000});
+ for(const [key,value] of rows) stale.rows.set(key,value);
+ await assert.rejects(stale.verifier.verifyIdentity({accountId:'local',...fixture}),/WITNESS_QUORUM_UNAVAILABLE/);
+});
+
+test('resetting legacy trust moves it under the checkpoint before deleting either record',async()=>{
+ const fixture=buildProof();const witness=witnessed(fixture);
+ const trustKey=`trust:${Buffer.from(sha256(utf8('local'))).toString('hex')}`;
+ const {verifier,rows}=setup({witnesses:[witness],quorum:1,now:()=>1_800_000_000_000});
+ await verifier.verifyIdentity({accountId:'local',...fixture});
+ const checkpointKey=[...rows.keys()].find((key)=>key.startsWith('checkpoint:'))!;
+ const {trustedIdentities:_stored,...legacyCheckpoint}=JSON.parse(rows.get(checkpointKey)!);
+ const trustedIdentities=[fixture.proof.event.identityKeyCommitment];
+ // Legacy layout (checkpoint plus a separate trust row), and a store whose first delete fails.
+ const legacyRows=new Map([[checkpointKey,JSON.stringify(legacyCheckpoint)],[trustKey,JSON.stringify(trustedIdentities)]]);
+ let failDelete=true;
+ const store={read:async(key:string)=>legacyRows.get(key)??null,write:async(key:string,value:string)=>{legacyRows.set(key,value);},
+  delete:async(key:string)=>{if(failDelete){failDelete=false;throw new Error('interrupted');}legacyRows.delete(key);},
+  exclusive:async<T>(_id:string,action:()=>Promise<T>)=>action()};
+ const legacy=createEnigmTransparencyVerifier({store,origin:'keys.localhost/v1',logPublicKey:'Zr5+Myx6RTMyvZ0Kf32wVfXF7xoGraZtmLOftoEMRzo=',witnesses:[witness],quorum:1,now:()=>1_800_000_000_000,fetchConsistencyProof:async()=>null});
+ await assert.rejects(legacy.deleteState('local'),/interrupted/);
+ // The interrupted reset left a consistent state: trust lives under the surviving checkpoint.
+ assert.deepEqual(JSON.parse(legacyRows.get(checkpointKey)!).trustedIdentities,trustedIdentities);
+ // Retrying completes the reset and removes both records.
+ await legacy.deleteState('local');
+ assert.equal(legacyRows.size,0);
 });
