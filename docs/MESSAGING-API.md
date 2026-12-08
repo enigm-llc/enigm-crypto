@@ -252,7 +252,8 @@ for (const report of await api.acceptances()) await client.accepted(report.devic
 
 An item without a message identifier goes to `receiveDetached`, which keeps
 it like a message packet when it has to wait; one marked
-as deleted goes to `receiveDeleted`.
+as deleted goes to `receiveDeleted`, which does the same, since the setup it
+may carry is needed by every later packet; `retry` processes it later.
 
 ### The driver
 

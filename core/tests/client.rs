@@ -1103,3 +1103,31 @@ fn a_detached_packet_whose_setup_waits_is_kept_and_processed_later() {
     assert!(alice.client.retry_detached(&bob.peer(), &sid, NOW).unwrap().is_empty());
     assert!(alice.client.waiting_sessions(&bob.peer(), NOW).unwrap().is_empty());
 }
+
+#[test]
+fn a_deleted_message_whose_setup_waits_is_kept_and_opens_the_session_later() {
+    let directory = Directory::new("deleted-waits");
+    let mut log = Log::default();
+    let mut alice = user(&directory, 1, &mut log);
+    let mut bob = user(&directory, 2, &mut log);
+    alice.sync(&log, NOW);
+    bob.sync(&log, NOW);
+    alice.learn(&bob, &log, NOW);
+    alice.client.prepare_session(&bob.peer(), b"", NOW).unwrap();
+    let accounts = [bob.account_id.clone()];
+    let first = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"1"), NOW).unwrap();
+    // The first message was deleted before Bob fetched it, and Bob has not Alice's list yet.
+    assert_eq!(bob.client.receive_deleted(&alice.peer(), &first.object.content_hash, &first.packets[0].1, true, NOW).err(), Some(Error::Waiting));
+    let sid = ecpqai_core::packet::Packet::decode(&first.packets[0].1).unwrap().sid;
+    assert_eq!(bob.client.waiting_sessions(&alice.peer(), NOW).unwrap(), vec![sid]);
+    // The service took the packet, so the setup no longer travels with the next one.
+    alice.client.device().accepted(&bob.peer(), 0).unwrap();
+    let second = alice.client.send(&CONVERSATION, &accounts, message::KEPT, &text(b"2"), NOW).unwrap();
+    assert!(ecpqai_core::packet::Packet::decode(&second.packets[0].1).unwrap().setup.is_none());
+
+    bob.learn(&alice, &log, NOW);
+    assert!(bob.client.retry(&alice.peer(), &sid, NOW).unwrap().is_empty());
+    assert!(bob.client.waiting_sessions(&alice.peer(), NOW).unwrap().is_empty());
+    deliver(&mut bob, &alice, &second, NOW).unwrap();
+    assert_eq!(read(&mut bob, &alice, &second), b"2");
+}

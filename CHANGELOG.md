@@ -26,8 +26,9 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
     days), so a sender can no longer fill the store with packets for sessions it invents.
   - Nothing is kept or processed from a device that is ignored after a failed setup signature, or
     that was removed from its account.
-  - A message or detached packet whose setup cannot be checked yet, or that needs a step not yet
-    received, is kept and processed later instead of being acknowledged and lost; the core lists
+  - A message, deleted message or detached packet whose setup cannot be checked yet, or that
+    needs a step not yet received, is kept and processed later instead of being acknowledged and
+    lost, and keeps the time it arrived so that it still expires after 7 days; the core lists
     the sessions it keeps packets for (`waitingSessions`) so that the driver retries them after a
     restart, and `retryDetached` processes kept detached packets.
   - The EC-PQAI JSI binding refuses non-finite, fractional and out-of-range view bounds and

@@ -977,6 +977,24 @@ impl Client {
     /// The deleted message may be the first of its session: the setup it carries is accepted
     /// here as it would be with the message, or later packets could never be opened.
     pub fn receive_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], known_account: bool, now: u64) -> Result<(u64, Vec<Action>)> {
+        self.receive_deleted_at(from, content_hash, packet, known_account, now, now)
+    }
+
+    /// `arrived` is when the packet first reached this device.
+    fn receive_deleted_at(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], known_account: bool, now: u64, arrived: u64) -> Result<(u64, Vec<Action>)> {
+        match self.process_deleted(from, content_hash, packet, known_account, now) {
+            // The setup cannot be checked yet, or the packet needs a step that has not
+            // arrived: it is kept, and `retry` processes it later. The session it may set up
+            // is needed by every later packet.
+            Err(Error::Waiting) => {
+                let delivery = Delivery { from, conversation_id: &[], message_id: &[0; 16], content_hash, packet };
+                Err(self.device.hold(&delivery, now, arrived).err().unwrap_or(Error::Waiting))
+            }
+            other => other,
+        }
+    }
+
+    fn process_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], known_account: bool, now: u64) -> Result<(u64, Vec<Action>)> {
         let mut actions = Vec::new();
         let parsed = Packet::decode(packet)?;
         self.listens_to(from, now)?;
@@ -1046,7 +1064,23 @@ impl Client {
     pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
         self.retry_setup(from, sid, now)?;
         let keys = self.own_keys()?;
-        let opened = self.device.retry(from, sid, &keys, now)?;
+        let mut opened = Vec::new();
+        loop {
+            opened.extend(self.device.retry(from, sid, &keys, now)?);
+            // Packets of deleted messages move the session on, and may carry the step that
+            // later packets wait for.
+            let mut progress = false;
+            for kept in self.device.waiting_without_message(from, sid)?.into_iter().filter(|kept| !kept.detached) {
+                self.device.take_waiting(from, sid, &kept.packet)?;
+                match self.receive_deleted_at(from, &kept.content_hash, &kept.packet, false, now, kept.stored_at) {
+                    Err(Error::Waiting) => {}
+                    _ => progress = true,
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
         for (_, _, incoming) in &opened {
             if let Some(state) = &incoming.content_key.state { self.check_state(from, state, &mut Vec::new())?; }
         }
