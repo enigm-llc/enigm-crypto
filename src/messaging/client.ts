@@ -384,6 +384,12 @@ export class MessagingClient extends Verifier {
     return {notice, actions: toActions(at(parts, 2)), generation: toNumber(at(parts, 3))};
   }
 
+  /** Sessions of a peer whose packets the core keeps waiting, by the first eight bytes of their identifier. */
+  async waitingSessions(from: Peer, now: number): Promise<Bytes[]> {
+    const parts = await this.run(Op.waitingSessions, [...peerFields(from), number(now)]);
+    return unframe(at(parts, 0));
+  }
+
   /** Tries the packets kept for a session again. `sid` is the first eight bytes of the packets. */
   async retry(from: Peer, sid: Bytes, now: number): Promise<Retried[]> {
     const parts = await this.run(Op.retry, [...peerFields(from), sid, number(now)]);

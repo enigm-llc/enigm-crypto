@@ -993,6 +993,11 @@ impl Client {
         Ok((self.device.generation(), actions))
     }
 
+    /// Sessions of a peer with packets kept waiting.
+    pub fn waiting_sessions(&self, from: &Peer, now: u64) -> Result<Vec<[u8; 8]>> {
+        self.device.waiting_sessions(from, now)
+    }
+
     /// Tries the packets kept for a session again.
     pub fn retry(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<Vec<crate::device::Retried>> {
         self.listens_to(from, now)?;

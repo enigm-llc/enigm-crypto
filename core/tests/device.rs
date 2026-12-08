@@ -363,3 +363,15 @@ fn a_short_session_identifier_is_an_input_error() {
     assert_eq!(bob.device.retry(&alice.peer, &[1; 7], &bob.keys, NOW).err(), Some(Error::Input));
     assert_eq!(bob.device.waiting_setups(&alice.peer, &[1; 7]).err(), Some(Error::Input));
 }
+
+#[test]
+fn the_sessions_with_waiting_packets_are_listed_until_they_expire() {
+    let directory = Directory::new("waiting-sessions");
+    let (alice, mut bob) = (party(&directory, 1), party(&directory, 2));
+    assert!(bob.device.waiting_sessions(&alice.peer, NOW).unwrap().is_empty());
+    hold(&mut bob, &alice.peer, 1, 0, 32, NOW);
+    hold(&mut bob, &alice.peer, 2, 0, 32, NOW + 1);
+    assert_eq!(bob.device.waiting_sessions(&alice.peer, NOW + 1).unwrap(), vec![[1; 8], [2; 8]]);
+    assert!(bob.device.waiting_sessions(&bob.peer, NOW + 1).unwrap().is_empty());
+    assert_eq!(bob.device.waiting_sessions(&alice.peer, NOW + WAITING_LIFETIME).unwrap(), vec![[2; 8]]);
+}

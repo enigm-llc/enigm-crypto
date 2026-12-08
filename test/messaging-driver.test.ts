@@ -91,3 +91,42 @@ test('a removal never rotates over a rotation it has not confirmed', async () =>
   assert(!calls.some(call => call.startsWith('rotateHistory')), calls.join(', '));
   assert.equal(saved.get('removing-device'), REMOVED);
 });
+
+test('packets the core kept are tried again after the application restarts', async () => {
+  // A packet of Alice waited and the core kept it; the application then restarted, so this
+  // driver never saw it wait. Alice's next packet must still bring the kept one back.
+  const alice = {accountId: bytes(1).subarray(0, 16), deviceId: bytes(2).subarray(0, 16)};
+  const kept = bytes(7).subarray(0, 8);
+  const retried: string[] = [];
+  const client = {
+    receive: async () => ({generation: 2, actions: []}),
+    read: async () => ({contentType: 1, sentAt: 0, body: new Uint8Array()}),
+    state: async () => ({generation: 3}),
+    waitingSessions: async (from: {accountId: Uint8Array}) => (from.accountId[0] === 1 ? [kept] : []),
+    retry: async (_from: unknown, sid: Uint8Array) => { retried.push(Buffer.from(sid).toString('hex')); return []; },
+  };
+  let delivered = false;
+  const api = {
+    queue: async () => {
+      if (delivered) return [];
+      delivered = true;
+      return [{reference: 1, from: alice, conversationId: bytes(3).subarray(0, 16), messageId: bytes(4).subarray(0, 16), contentHash: new Uint8Array(64), packet: new Uint8Array(80), deleted: false, epoch: 0}];
+    },
+    acknowledge: async () => {},
+    object: async () => new Uint8Array(),
+    acceptances: async () => [],
+  };
+  const host: DriverHost = {
+    now: () => 1_800_000_000_000,
+    roots: [],
+    saveGeneration: async () => {},
+    load: async () => undefined,
+    save: async () => {},
+    knows: async () => true,
+    onMessage: async () => {},
+  };
+  const self = {accountId: bytes(9).subarray(0, 16), deviceId: bytes(8).subarray(0, 16)};
+  const driver = new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, self, host);
+  assert.equal(await driver.pump(), 1);
+  assert.deepEqual(retried, [Buffer.from(kept).toString('hex')]);
+});

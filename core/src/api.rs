@@ -95,6 +95,7 @@ pub mod op {
     pub const LATE_CAPSULE: u16 = 125;
     pub const FORGET: u16 = 126;
     pub const RECEIVE_DELETED: u16 = 127;
+    pub const WAITING_SESSIONS: u16 = 128;
     pub const LINK_CODE: u16 = 130;
     pub const LINK_OFFER: u16 = 131;
     pub const LINK_ACCEPT: u16 = 132;
@@ -780,6 +781,12 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             let a = Arguments::parse(input, 6)?;
             let (generation, raised) = client.receive_deleted(&a.peer(0)?, &a.array(2)?, a.bytes(3), a.flag(4)?, a.number(5)?)?;
             out.number(generation).bytes(&actions(&raised))
+        }
+        op::WAITING_SESSIONS => {
+            // account, device, time
+            let a = Arguments::parse(input, 3)?;
+            let sids: Vec<Vec<u8>> = client.waiting_sessions(&a.peer(0)?, a.number(2)?)?.iter().map(|sid| sid.to_vec()).collect();
+            out.bytes(&list(&sids))
         }
         op::LINK_CODE => {
             let a = Arguments::parse(input, 1)?;

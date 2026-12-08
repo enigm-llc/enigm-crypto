@@ -53,7 +53,12 @@ Sending:
 Receiving:
 
 1. `receive` for each packet of the queue. The status `waiting` means the
-   core kept the packet; call `retry` after later packets of that sender.
+   core kept the packet. After later packets of that sender, and once its
+   list has been fetched, call `retry` for each session `waitingSessions`
+   gives: the core keeps the packets across restarts, so the application
+   does not have to remember them. At most 4 sessions per sender device keep
+   packets, each at most 64 of up to 64 KiB for 7 days; past that, `receive`
+   answers `rejected`.
 2. Acknowledge the packet with the capsule that `receive` returned.
 3. Act on the returned actions: fetch a list or keys again, or show an alert.
    After an alert the core refuses to send until `clearAlert`.
@@ -138,6 +143,7 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 125 late capsule | conversation, message, device | capsule, generation |
 | 126 forget | conversation, message, device | generation |
 | 127 receive deleted | device, content hash, packet, known account, time | generation, actions |
+| 128 waiting sessions | device, time | list of the first eight bytes of each session with packets kept |
 | 130 link code | time | code, generation |
 | 131 link offer | code, identity key, setup key, signature, time | device, packet, transcript, generation |
 | 132 link accept | device, offer, entries, setup key, signature, time | packet, digits, generation |

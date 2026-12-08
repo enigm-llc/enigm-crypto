@@ -59,7 +59,6 @@ export function bindingChallenge(accountId: Bytes, deviceRowId: string, deviceId
  */
 export class MessagingDriver {
   private policy: Bytes | undefined;
-  private readonly waiting = new Map<string, {from: Peer; sid: Bytes}>();
 
   constructor(
     private readonly client: MessagingClient,
@@ -174,13 +173,11 @@ export class MessagingDriver {
     await this.host.onMessage({...item, content, late});
   }
 
+  /** Tries the packets the core keeps for a peer: it knows them across restarts, this driver does not. */
   private async retry(from: Peer): Promise<void> {
-    for (const [name, kept] of [...this.waiting]) {
-      if (!samePeer(kept.from, from)) continue;
-      const retried = await this.client.retry(from, kept.sid, this.host.now());
+    for (const sid of await this.client.waitingSessions(from, this.host.now())) {
+      const retried = await this.client.retry(from, sid, this.host.now());
       await this.host.saveGeneration((await this.client.state()).generation);
-      if (!retried.length) continue;
-      this.waiting.delete(name);
       for (const message of retried) {
         // The packet was acknowledged when it was kept; its capsule goes up now.
         if (message.capsule) await this.api.putCapsule(message.messageId, message.capsule);
@@ -230,8 +227,6 @@ export class MessagingDriver {
           const status = statusOf(error);
           if (status === 'waiting') {
             // The core kept the packet; it opens after later packets of that sender, or once the sender is known.
-            const sid = item.packet.subarray(1, 9);
-            this.waiting.set(`${hex(item.from.accountId)}/${hex(item.from.deviceId)}/${hex(sid)}`, {from: item.from, sid});
             await this.api.acknowledge(item.reference);
             await this.learn(item.from.accountId);
             await this.retry(item.from);

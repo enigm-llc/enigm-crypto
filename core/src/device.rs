@@ -583,6 +583,14 @@ impl Device {
         self.wait(&packet.sid, delivery, now)
     }
 
+    /// Sessions of a peer with packets kept waiting that have not expired, by the first eight
+    /// bytes of their identifier. The application retries them when the peer sends again,
+    /// after a restart as well.
+    pub fn waiting_sessions(&self, from: &Peer, now: u64) -> Result<Vec<[u8; 8]>> {
+        let index = WaitingOf::decode(self.store.get(WAITING_OF, &from.name())?.as_deref().map(|record| &record[..]))?;
+        Ok(index.0.into_iter().filter(|(_, newest)| now.saturating_sub(*newest) < WAITING_LIFETIME).map(|(sid, _)| sid).collect())
+    }
+
     /// Packets kept for a session that carry its setup.
     pub fn waiting_setups(&self, from: &Peer, sid: &[u8]) -> Result<Vec<Vec<u8>>> {
         if sid.len() < 8 {

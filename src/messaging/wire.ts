@@ -156,6 +156,7 @@ export const Op = {
   lateCapsule: 125,
   forget: 126,
   receiveDeleted: 127,
+  waitingSessions: 128,
   linkCode: 130,
   linkOffer: 131,
   linkAccept: 132,
