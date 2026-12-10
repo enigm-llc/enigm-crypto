@@ -13,19 +13,20 @@
 //   policy-sign <seed-file> <policy-file> <signature-file>
 //   policy-assemble <policy-file> <signed-file> <root index>=<signature-file> ...
 //   policy-verify <signed-file> <roots.json>     as a client would, at the current time
+//   root-set <roots.json>                        the identifier of the root set, as the service lists it
 //
 // policy.json: {"serial", "issued", "expires", "writeSuites", "readSuites",
 // "minProtocolVersion", "deepStepDays", "logKeys": [{"origin", "key", "notBefore", "notAfter"}],
 // "witnesses": [{"name", "operator", "type", "key"}], "quorum", "quorumPostQuantum",
-// "quorumBoth"}; times in milliseconds or as ISO dates, keys in base64. roots.json: the four
-// public root keys in base64, in order.
+// "quorumBoth"}; times in milliseconds or as ISO dates, keys in base64. roots.json: the five
+// public root keys in base64, in order. A policy needs the signatures of three of them.
 import {createHash, randomBytes} from 'node:crypto';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const {Envelopes, LogOperator, PolicyAuthority, wasmBridge} = await import(join(here, '..', 'dist', 'messaging', 'index.js'));
+const {Envelopes, LogOperator, PolicyAuthority, rootSetId, wasmBridge} = await import(join(here, '..', 'dist', 'messaging', 'index.js'));
 
 const ROOT_SEED_BYTES = 160;
 const LOG_SEED_BYTES = 64;
@@ -109,11 +110,16 @@ const commands = {
     need(3);
     const signatures = args.slice(2).map(item => {
       const [index, path] = item.split('=');
-      if (!/^[0-3]$/.test(index) || !path) fail(`"${item}" is not <root index>=<signature-file>`);
+      if (!/^[0-4]$/.test(index) || !path) fail(`"${item}" is not <root index>=<signature-file>`);
       return {root: Number(index), signature: read(path)};
     });
     writeNew(args[1], await authority.assemble(read(args[0]), signatures), false);
     process.stdout.write(`written ${args[1]} with ${signatures.length} signatures\n`);
+  },
+  async 'root-set'() {
+    need(1);
+    const roots = JSON.parse(readFileSync(args[0], 'utf8')).map(fromBase64);
+    process.stdout.write(`root set: ${Buffer.from(rootSetId(roots)).toString('hex')}\n`);
   },
   async 'policy-verify'() {
     need(2);

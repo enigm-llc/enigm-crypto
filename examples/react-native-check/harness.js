@@ -19,7 +19,7 @@ export async function createService(now) {
   const core = nativeBridge();
   const [authority, operator, keys] = [new PolicyAuthority(core), new LogOperator(core), new Envelopes(core)];
   const origin = 'keys.example/v2';
-  const rootSeeds = [random(160), random(160), random(160), random(160)];
+  const rootSeeds = [random(160), random(160), random(160), random(160), random(160)];
   const roots = [];
   for (const seeds of rootSeeds) roots.push(await authority.rootPublicKey(seeds));
   const logSeeds = random(64);
@@ -42,7 +42,8 @@ export async function createService(now) {
   });
   const signed = await authority.assemble(policy, [
     {root: 0, signature: await authority.sign(rootSeeds[0], policy, random(32))},
-    {root: 3, signature: await authority.sign(rootSeeds[3], policy, random(32))},
+    {root: 2, signature: await authority.sign(rootSeeds[2], policy, random(32))},
+    {root: 4, signature: await authority.sign(rootSeeds[4], policy, random(32))},
   ]);
 
   const leaves = [];

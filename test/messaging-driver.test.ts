@@ -7,10 +7,13 @@ import type {MessagingClient} from '../src/messaging/client.js';
 import type {ServiceClient} from '../src/messaging/service.js';
 import {frame, number} from '../src/messaging/wire.js';
 import {encodeBase64} from '../src/core/base64.js';
+import {rootSetId} from '../src/messaging/root-set.js';
 import {EcPqaiError} from '../src/messaging/bridge.js';
 
 const REMOVED = '0a'.repeat(16);
 const bytes = (value: number) => new Uint8Array(32).fill(value);
+const ROOTS = [0x61, 0x62, 0x63, 0x64, 0x65].map(bytes);
+const ROOT_SET_VECTOR = '3ba9755612e3787fe7cca014c20aae77';
 
 function world(history: {epoch: number; check: Uint8Array}) {
   const calls: string[] = [];
@@ -50,7 +53,7 @@ function world(history: {epoch: number; check: Uint8Array}) {
   };
   const host: DriverHost = {
     now: () => 1_800_000_000_000,
-    roots: [],
+    roots: ROOTS,
     saveGeneration: async () => {},
     load: async name => saved.get(name),
     save: async (name, value) => { saved.set(name, value); },
@@ -123,7 +126,7 @@ test('packets the core kept are tried again after the application restarts', asy
   };
   const host: DriverHost = {
     now: () => 1_800_000_000_000,
-    roots: [],
+    roots: ROOTS,
     saveGeneration: async () => {},
     load: async () => undefined,
     save: async () => {},
@@ -150,6 +153,7 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
     acceptList: async () => ({generation: 1, newEra: false, added: [], removed: []}),
   };
   let delivered = false;
+  const asked: string[] = [];
   const api = {
     queue: async () => {
       if (delivered) return [];
@@ -163,7 +167,7 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
   };
   const host: DriverHost = {
     now: () => 1_800_000_000_000,
-    roots: [],
+    roots: ROOTS,
     saveGeneration: async () => {},
     load: async () => undefined,
     save: async () => {},
@@ -177,4 +181,35 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
   (driver as unknown as {learn: () => Promise<undefined>}).learn = async () => undefined;
   assert.equal(await driver.pump(), 1);
   assert.deepEqual(deleted, [Buffer.from(bytes(4).subarray(0, 16)).toString('hex')]);
+});
+
+test('the driver asks for the policy of its own root set', async () => {
+  const asked: string[] = [];
+  const client = {
+    state: async () => ({restored: false, generation: 1, checkpointSize: 0}),
+    usePolicy: async (_policy: Uint8Array, roots: readonly Uint8Array[]) => { assert.equal(roots, ROOTS); return 2; },
+  };
+  const api = {
+    policy: async (rootSet?: Uint8Array) => { asked.push(Buffer.from(rootSet ?? []).toString('hex')); return bytes(7); },
+    checkpoint: async () => ({note: Uint8Array.from(Buffer.from('keys.example/v1\n0\n')), size: 0}),
+  };
+  const host: DriverHost = {
+    now: () => 1_800_000_000_000, roots: ROOTS, saveGeneration: async () => {}, load: async () => undefined,
+    save: async () => {}, knows: async () => true, onMessage: async () => {},
+  };
+  const self = {accountId: bytes(9).subarray(0, 16), deviceId: bytes(8).subarray(0, 16)};
+  await new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, self, host).refresh();
+  assert.deepEqual(asked, [Buffer.from(rootSetId(ROOTS)).toString('hex')]);
+});
+
+test('a root set is named by its five keys in order', () => {
+  const id = rootSetId(ROOTS);
+  assert.equal(id.length, 16);
+  assert.deepEqual(rootSetId(ROOTS.map(key => Uint8Array.from(key))), id);
+  assert.notDeepEqual(rootSetId([...ROOTS].reverse()), id);
+  assert.notDeepEqual(rootSetId([...ROOTS.slice(0, 4), bytes(0x66)]), id);
+  // A fixed vector, so that a service computing it on its own side agrees.
+  assert.equal(Buffer.from(rootSetId([1, 2, 3, 4, 5].map(fill => new Uint8Array(32).fill(fill)))).toString('hex'), ROOT_SET_VECTOR);
+  assert.throws(() => rootSetId(ROOTS.slice(0, 4)), TypeError);
+  assert.throws(() => rootSetId([...ROOTS.slice(0, 4), new Uint8Array()]), TypeError);
 });

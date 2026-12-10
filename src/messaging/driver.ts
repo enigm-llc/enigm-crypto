@@ -1,6 +1,7 @@
 import {decodeBase64, encodeBase64} from "../core/base64.js";
 import {EcPqaiError} from './bridge.js';
 import type {MessagingClient} from './client.js';
+import {rootSetId} from './root-set.js';
 import type {QueueItem, ServiceClient} from './service.js';
 import type {Action, Content, ListChange, Notice, Peer} from './types.js';
 import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
@@ -8,7 +9,7 @@ import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 /** What the application gives the driver: time, a little storage, its root keys, and where events go. */
 export interface DriverHost {
   now(): number;
-  /** The four root public keys compiled into the application. */
+  /** The five root public keys compiled into the application, in order. */
   readonly roots: readonly Bytes[];
   /**
    * Writes the store's generation next to the storage key. The driver awaits
@@ -77,7 +78,7 @@ export class MessagingDriver {
     if (state.restored) throw new Error('Recover the restored store before refreshing.');
     await this.host.saveGeneration(state.generation);
     const now = this.host.now();
-    const policy = await this.api.policy();
+    const policy = await this.api.policy(rootSetId(this.host.roots));
     if (!this.policy || hex(this.policy) !== hex(policy)) {
       await this.host.saveGeneration(await this.client.usePolicy(policy, this.host.roots, now));
       this.policy = policy;

@@ -1,4 +1,4 @@
-//! Root signatures and the policy: two of four roots, serials, expiry, the operator quorum.
+//! Root signatures and the policy: three of five roots, serials, expiry, the operator quorum.
 
 use ecpqai_core::policy::{self, LogKey, Policy, Signed, Witness, WITNESS_ED25519, WITNESS_ML_DSA_44};
 use ecpqai_core::{root, signature, Error};
@@ -13,11 +13,11 @@ struct Root {
     public_key: Vec<u8>,
 }
 
-/// The four root keys. SLH-DSA key generation is slow, so they are made once.
+/// The five root keys. SLH-DSA key generation is slow, so they are made once.
 fn roots() -> &'static Vec<Root> {
     static ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     ROOTS.get_or_init(|| {
-        (1..=4u8)
+        (1..=5u8)
             .map(|tag| {
                 let key = root::PrivateKey { hybrid: signature::PrivateKey { ed25519: Zeroizing::new([tag; 32]), ml_dsa: Zeroizing::new([tag ^ 0x55; 32]) }, slh_dsa: Zeroizing::new([tag ^ 0x33; 96]) };
                 let public_key = root::public_key(&key).unwrap();
@@ -86,28 +86,35 @@ fn a_root_signature_needs_all_three_algorithms() {
 }
 
 #[test]
-fn two_of_the_four_roots_must_sign() {
+fn three_of_the_five_roots_must_sign() {
     let policy = sample(5);
     assert_eq!(Policy::decode(&policy.encode().unwrap()).unwrap(), policy);
     let keys = public_keys();
-    assert_eq!(policy::accept(&signed_by(&policy, &[0, 2]), &keys, 5, NOW).unwrap(), policy);
-    assert_eq!(policy::accept(&signed_by(&policy, &[3]), &keys, 5, NOW).err(), Some(Error::Rejected));
+    assert_eq!(policy::accept(&signed_by(&policy, &[0, 2, 4]), &keys, 5, NOW).unwrap(), policy);
+    assert_eq!(policy::accept(&signed_by(&policy, &[0, 1, 2, 3, 4]), &keys, 5, NOW).unwrap(), policy);
+    // Two roots, as an attacker holding two stolen keys has, are not enough.
+    assert_eq!(policy::accept(&signed_by(&policy, &[1, 3]), &keys, 5, NOW).err(), Some(Error::Rejected));
     // The same root twice is one root.
-    assert_eq!(policy::accept(&signed_by(&policy, &[1, 1]), &keys, 5, NOW).err(), Some(Error::Rejected));
+    assert_eq!(policy::accept(&signed_by(&policy, &[1, 1, 3]), &keys, 5, NOW).err(), Some(Error::Rejected));
     // A signature that does not verify is not counted.
-    let mut signed = Signed::decode(&signed_by(&policy, &[0, 2])).unwrap();
+    let mut signed = Signed::decode(&signed_by(&policy, &[0, 2, 4])).unwrap();
     signed.signatures[1].1[70] ^= 1;
     assert_eq!(policy::accept(&signed.encode().unwrap(), &keys, 5, NOW).err(), Some(Error::Rejected));
     // Signatures do not carry over to another policy.
-    let mut signed = Signed::decode(&signed_by(&policy, &[0, 2])).unwrap();
+    let mut signed = Signed::decode(&signed_by(&policy, &[0, 2, 4])).unwrap();
     signed.policy = sample(6).encode().unwrap();
     assert_eq!(policy::accept(&signed.encode().unwrap(), &keys, 5, NOW).err(), Some(Error::Rejected));
+    // A client holds exactly five root keys, and a policy carries at most five signatures.
+    assert_eq!(policy::accept(&signed_by(&policy, &[0, 2, 4]), &keys[..4], 5, NOW).err(), Some(Error::Input));
+    let mut six = Signed::decode(&signed_by(&policy, &[0, 1, 2, 3, 4])).unwrap();
+    six.signatures.push(six.signatures[0].clone());
+    assert_eq!(six.encode().err(), Some(Error::Input));
 }
 
 #[test]
 fn an_older_or_expired_policy_is_not_applied() {
     let keys = public_keys();
-    let signed = signed_by(&sample(5), &[0, 1]);
+    let signed = signed_by(&sample(5), &[0, 1, 2]);
     assert_eq!(policy::accept(&signed, &keys, 6, NOW).err(), Some(Error::Rejected));
     assert_eq!(policy::accept(&signed, &keys, 5, NOW + 61 * DAY).err(), Some(Error::Rejected));
     assert_eq!(policy::accept(&signed, &keys, 5, NOW - 2 * DAY).err(), Some(Error::Rejected));
