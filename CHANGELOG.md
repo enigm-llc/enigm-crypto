@@ -16,6 +16,11 @@ now carry account-scoped `a1-` session ids, which earlier clients cannot read: d
 Node.js 22.12 or newer is required (previously 20.19): Node.js 20 no longer receives security
 fixes.
 
+- EC-PQAI policies are signed by three of five root keys (previously two of four): losing two
+  keys still leaves enough to sign, and two stolen keys no longer forge a policy. Clients hold
+  exactly five root keys. The driver asks for the policy of its root set (`rootSetId`), so that a
+  service can serve two sets while a client release replaces one, and retire the older one
+  (`docs/EC-PQAI.md` section 13.4). `tools/ceremony.mjs root-set` prints the identifier.
 - Add EC-PQAI, the post-quantum messaging protocol (`docs/EC-PQAI.md`): a Rust core with an
   encrypted device store, sessions set up with X25519, ML-KEM-1024 and FrodoKEM and stepped with
   X25519 and ML-KEM-1024, ML-DSA-87 and Ed25519 identities, device lists checked against a key

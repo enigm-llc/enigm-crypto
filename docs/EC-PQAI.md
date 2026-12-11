@@ -1323,7 +1323,7 @@ struct {
 
 Root signatures are computed as in section 3.1 with purpose "policy" over
 the encoded policy. A policy is valid if it carries valid signatures from at
-least 2 of the 4 root keys compiled into the client, its serial is not lower
+least 3 of the 5 root keys compiled into the client, its serial is not lower
 than the client's, and it has not expired.
 
 The quorum counts operators, not keys. An operator has witnessed a
@@ -1382,7 +1382,37 @@ struct {
 } LogKey;
 ```
 
-Replacing the set of root keys requires a new client release.
+Five root keys are held by separate holders, and three must sign. Losing two
+keys still leaves enough to sign; two stolen keys are not enough to forge a
+policy.
+
+Replacing the set of root keys requires a new client release. A client names
+its set by
+
+```
+root_set = SHA-256(frame("EC-PQAI v1 root set", root_key[0], ..., root_key[4]))[0..16]
+```
+
+where `frame` prefixes each part with its length as a 32-bit big-endian
+integer. The value is the same for every installation of a build and is sent
+when the client asks for the policy, so that the service can serve the policy
+of that set. It is not a credential: the client verifies whatever it receives
+against its own keys.
+
+While two sets are in use, each one signs the same encoded policy separately,
+so that clients of either set follow the same log keys and witnesses. A set
+is retired in three steps, each of which works without the next:
+
+1. The set signs a last policy with a higher serial and a minimum protocol
+   version above what its clients implement, and the service serves it to
+   that set. A client that receives it stops writing and never returns to a
+   lower serial.
+2. The service stops serving the set and tells its clients to update.
+3. The set signs nothing more. Its clients create no new sessions once the
+   last policy has been expired for 30 days.
+
+A service that is hostile can withhold steps 1 and 2 from a client; step 3
+cannot be withheld.
 
 ### 13.5 Emergency migration
 
@@ -1542,8 +1572,8 @@ recorded from transit; "history" is content stored on the service.
 | Session state is copied | Readable until the next step | — | Whoever holds the copy can forge packets on that session until the next step | Heals |
 | A history key is copied | — | Readable up to the next rotation | — | Heals |
 | The service is hostile | Holds | Holds | Holds. It can delay, drop and reorder, withhold new keys and thereby delay recovery up to the lifetime of the keys in use, and keep data it was told to delete | — |
-| One root key is stolen | No effect | No effect | No effect | — |
-| Two or more root keys are stolen | Holds | Holds | Device lists hold. Transparency can be subverted | Clients can be stopped from sending |
+| One or two root keys are stolen | No effect | No effect | No effect | — |
+| Three or more root keys are stolen | Holds | Holds | Device lists hold. Transparency can be subverted | Clients can be stopped from sending; ends with a client release that replaces the set |
 
 ### 15.4 What is not claimed
 
@@ -1726,7 +1756,8 @@ An implementation is tested against:
    against those of deployed public witnesses.
 8. What is claimed while fewer than four independent witness operators
    offer production service (section 13.3).
-9. How root keys are rotated.
+9. (Closed.) Root keys are replaced with a client release, and two sets can
+   be served side by side (section 13.4).
 10. Mixing a secret exchanged when two users verify each other in person
     into their sessions.
 11. Binding conversation membership to device identities rather than to

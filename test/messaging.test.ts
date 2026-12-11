@@ -10,6 +10,7 @@ import {
   type Created, type Peer, type Published, type Sent,
 } from '../src/messaging/index.ts';
 import {chunks, number, toFlag, toNumber, utf8} from '../src/messaging/wire.ts';
+import {rootSetId} from '../src/messaging/root-set.ts';
 
 // The core, run as a separate process. Build it with
 //   cargo build --release --example bridge --manifest-path core/Cargo.toml
@@ -475,8 +476,8 @@ test('a service built only with the library is accepted by clients', {skip: skip
   const [authority, operator, keys] = [new PolicyAuthority(wasm), new LogOperator(wasm), new Envelopes(wasm)];
   const origin = 'keys.example/v2';
 
-  // Four root keys; two of their holders sign.
-  const rootSeeds = [random(160), random(160), random(160), random(160)];
+  // Five root keys; three of their holders sign.
+  const rootSeeds = [random(160), random(160), random(160), random(160), random(160)];
   const roots = await Promise.all(rootSeeds.map(seeds => authority.rootPublicKey(seeds)));
   const logSeeds = random(64);
   const logPublicKey = await keys.identityPublicKey(logSeeds);
@@ -501,7 +502,8 @@ test('a service built only with the library is accepted by clients', {skip: skip
   });
   const signed = await authority.assemble(policy, [
     {root: 0, signature: await authority.sign(rootSeeds[0]!, policy, random(32))},
-    {root: 3, signature: await authority.sign(rootSeeds[3]!, policy, random(32))},
+    {root: 2, signature: await authority.sign(rootSeeds[2]!, policy, random(32))},
+    {root: 4, signature: await authority.sign(rootSeeds[4]!, policy, random(32))},
   ]);
 
   // The log: leaves, and the account map sorted by key.
@@ -568,9 +570,12 @@ test('a service built only with the library is accepted by clients', {skip: skip
     const root = await operator.treeRoot(leaves);
     const fresh = await operator.accountProof(map, bob.tag, lastEvent, leaves);
     await operator.verifyAccountProof(leaves.length, root, {accountId: bob.accountId, era: list.era, seq: list.seq, entryHash: list.head, firstEntryHash: list.genesis}, fresh);
-    // A policy signed by one holder only is not accepted.
-    const single = await authority.assemble(policy, [{root: 1, signature: await authority.sign(rootSeeds[1]!, policy, random(32))}]);
-    await assert.rejects(keys.acceptPolicy(single, roots, 0, NOW), {status: 'rejected'});
+    // A policy signed by two holders only, as with two stolen keys, is not accepted.
+    const two = await authority.assemble(policy, [
+      {root: 1, signature: await authority.sign(rootSeeds[1]!, policy, random(32))},
+      {root: 3, signature: await authority.sign(rootSeeds[3]!, policy, random(32))},
+    ]);
+    await assert.rejects(keys.acceptPolicy(two, roots, 0, NOW), {status: 'rejected'});
   } finally {
     for (const bridge of bridges) bridge.close();
     rmSync(directory, {recursive: true, force: true});
@@ -646,7 +651,7 @@ test('the ceremony tool makes keys and a policy that clients accept', {skip: ski
   const tool = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'tools', 'ceremony.mjs'), ...args], {cwd: directory, encoding: 'utf8'});
   const field = (output: string, name: string) => output.split('\n').find(line => line.startsWith(`${name}: `))!.slice(name.length + 2);
   try {
-    const roots = [0, 1, 2, 3].map(index => {
+    const roots = [0, 1, 2, 3, 4].map(index => {
       const made = tool('root-new', `root-${index}.seed`);
       assert.equal(made.status, 0, made.stderr);
       // A secret file is the owner's alone and is never written twice.
@@ -655,7 +660,7 @@ test('the ceremony tool makes keys and a policy that clients accept', {skip: ski
       assert.equal(field(tool('root-public', `root-${index}.seed`).stdout, 'public key'), field(made.stdout, 'public key'));
       return field(made.stdout, 'public key');
     });
-    assert.equal(new Set(roots).size, 4);
+    assert.equal(new Set(roots).size, 5);
     // A log that witnesses already know keeps its Ed25519 key, and with it the line they hold.
     const known = createPrivateKey({key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 0x5a)]), format: 'der', type: 'pkcs8'});
     const knownKey = createPublicKey(known).export({format: 'der', type: 'spki'}).subarray(12);
@@ -678,17 +683,18 @@ test('the ceremony tool makes keys and a policy that clients accept', {skip: ski
     }));
     writeFileSync(join(directory, 'roots.json'), JSON.stringify(roots));
     assert.equal(tool('policy-encode', 'policy.json', 'policy.bin').status, 0);
-    assert.equal(tool('policy-sign', 'root-1.seed', 'policy.bin', 'signature-1').status, 0);
-    assert.equal(tool('policy-sign', 'root-3.seed', 'policy.bin', 'signature-3').status, 0);
-    // One signature is not enough; two are; a signature under the wrong index is not.
-    assert.equal(tool('policy-assemble', 'policy.bin', 'one.signed', '1=signature-1').status, 0);
-    assert.equal(tool('policy-verify', 'one.signed', 'roots.json').status, 1);
-    assert.equal(tool('policy-assemble', 'policy.bin', 'wrong.signed', '0=signature-1', '3=signature-3').status, 0);
+    for (const index of [0, 1, 3]) assert.equal(tool('policy-sign', `root-${index}.seed`, 'policy.bin', `signature-${index}`).status, 0);
+    // Two signatures are not enough; three are; a signature under the wrong index is not; an index past the fifth root is refused.
+    assert.equal(tool('policy-assemble', 'policy.bin', 'two.signed', '1=signature-1', '3=signature-3').status, 0);
+    assert.equal(tool('policy-verify', 'two.signed', 'roots.json').status, 1);
+    assert.equal(tool('policy-assemble', 'policy.bin', 'wrong.signed', '0=signature-0', '2=signature-1', '3=signature-3').status, 0);
     assert.equal(tool('policy-verify', 'wrong.signed', 'roots.json').status, 1);
-    assert.equal(tool('policy-assemble', 'policy.bin', 'policy.signed', '1=signature-1', '3=signature-3').status, 0);
+    assert.equal(tool('policy-assemble', 'policy.bin', 'past.signed', '5=signature-0').status, 1);
+    assert.equal(tool('policy-assemble', 'policy.bin', 'policy.signed', '0=signature-0', '1=signature-1', '3=signature-3').status, 0);
     const verified = tool('policy-verify', 'policy.signed', 'roots.json');
     assert.equal(verified.status, 0, verified.stderr);
     assert.match(verified.stdout, /^accepted: serial 1, expires /);
+    assert.equal(field(tool('root-set', 'roots.json').stdout, 'root set'), Buffer.from(rootSetId(roots.map(key => new Uint8Array(Buffer.from(key, 'base64'))))).toString('hex'));
 
     // A real client accepts it too.
     const bridge = new ProcessBridge();

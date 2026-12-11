@@ -11,8 +11,10 @@ use crate::signature;
 use crate::{Error, Result};
 
 pub const PURPOSE: &[u8] = b"policy";
-pub const ROOT_KEYS: usize = 4;
-pub const ROOT_SIGNATURES: usize = 2;
+/// Root keys compiled into a client, and how many of them must sign a policy: losing two
+/// still leaves enough to sign, and two stolen keys are not enough to forge one.
+pub const ROOT_KEYS: usize = 5;
+pub const ROOT_SIGNATURES: usize = 3;
 pub const LIFETIME: u64 = 90 * DAY;
 /// After a policy expires, a client still creates sessions for this long.
 pub const GRACE: u64 = 30 * DAY;
@@ -252,7 +254,7 @@ impl Signed {
     }
 }
 
-/// Accepts a policy: at least two of the client's root keys have signed it, its serial is
+/// Accepts a policy: at least three of the client's five root keys have signed it, its serial is
 /// not lower than the one the client holds, and it is in force.
 pub fn accept(signed: &[u8], roots: &[Vec<u8>], held_serial: u32, now: u64) -> Result<Policy> {
     if roots.len() != ROOT_KEYS {

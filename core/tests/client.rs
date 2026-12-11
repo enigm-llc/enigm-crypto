@@ -69,13 +69,13 @@ fn witness_seed(index: u8) -> [u8; 32] {
 fn authority() -> &'static Authority {
     static AUTHORITY: OnceLock<Authority> = OnceLock::new();
     AUTHORITY.get_or_init(|| {
-        let keys: Vec<root::PrivateKey> = (1..=4u8).map(|tag| root::PrivateKey { hybrid: signature::PrivateKey { ed25519: Zeroizing::new([tag; 32]), ml_dsa: Zeroizing::new([tag ^ 0x55; 32]) }, slh_dsa: Zeroizing::new([tag ^ 0x33; 96]) }).collect();
+        let keys: Vec<root::PrivateKey> = (1..=5u8).map(|tag| root::PrivateKey { hybrid: signature::PrivateKey { ed25519: Zeroizing::new([tag; 32]), ml_dsa: Zeroizing::new([tag ^ 0x55; 32]) }, slh_dsa: Zeroizing::new([tag ^ 0x33; 96]) }).collect();
         let roots: Vec<Vec<u8>> = keys.iter().map(|key| root::public_key(key).unwrap()).collect();
         let log = signature::PrivateKey { ed25519: Zeroizing::new([8; 32]), ml_dsa: Zeroizing::new([9; 32]) };
         let log_public_key = signature::public_key(&log).unwrap();
         let sign = |policy: &Policy| {
             let encoded = policy.encode().unwrap();
-            let signatures = [0usize, 1].iter().map(|index| (*index as u8, root::sign(&keys[*index], &roots[*index], policy::PURPOSE, &encoded, &[9; 32]).unwrap())).collect();
+            let signatures = [0usize, 1, 2].iter().map(|index| (*index as u8, root::sign(&keys[*index], &roots[*index], policy::PURPOSE, &encoded, &[9; 32]).unwrap())).collect();
             Signed { policy: encoded, signatures }.encode().unwrap()
         };
         let current = Policy {

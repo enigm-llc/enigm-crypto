@@ -316,11 +316,19 @@ const policy = await authority.encode(fields);
 const signed = await authority.assemble(policy, [
   {root: 0, signature: await authority.sign(firstHolderSeeds, policy, random(32))},
   {root: 2, signature: await authority.sign(secondHolderSeeds, policy, random(32))},
+  {root: 4, signature: await authority.sign(thirdHolderSeeds, policy, random(32))},
 ]);
 ```
 
-Root key seeds are held offline by their holders. `sign` runs where the
-holder is; `assemble` needs no secret.
+Root key seeds are held offline by their holders: five keys, of which
+three sign each policy. `sign` runs where the holder is; `assemble` needs no
+secret.
+
+The driver asks for the policy with `rootSetId(host.roots)`, which names
+the application's set of root keys (EC-PQAI section 13.4). A service that
+serves more than one set answers with the policy of that set, and with
+status 426 when the set is retired: the application must then be updated.
+Asked without a set, it answers with its first one.
 
 `tools/ceremony.mjs` does the same from the command line, with no network:
 it makes root keys and the log key, shows their public keys, and encodes,
@@ -332,8 +340,9 @@ node tools/ceremony.mjs root-new root.seed
 node tools/ceremony.mjs log-continue old-ed25519.seed log.seed   # a log witnesses already know
 node tools/ceremony.mjs policy-encode policy.json policy.bin
 node tools/ceremony.mjs policy-sign root.seed policy.bin signature-0
-node tools/ceremony.mjs policy-assemble policy.bin policy.signed 0=signature-0 2=signature-2
+node tools/ceremony.mjs policy-assemble policy.bin policy.signed 0=signature-0 2=signature-2 4=signature-4
 node tools/ceremony.mjs policy-verify policy.signed roots.json
+node tools/ceremony.mjs root-set roots.json                       # what the service lists the set as
 ```
 
 This is what a browser or a server uses to check device lists, policies and

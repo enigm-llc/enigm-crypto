@@ -216,7 +216,12 @@ export class ServiceClient {
     };
   }
 
-  async policy(): Promise<Bytes> {
-    return at(await this.call('policy/get'), 0);
+  /**
+   * The signed policy for the application's set of root keys (`rootSetId`). A service that
+   * retired that set answers with status 426: the application must be updated. Without the
+   * set, a service answers with its first one, as services did before root sets.
+   */
+  async policy(rootSet?: Bytes): Promise<Bytes> {
+    return at(await this.call('policy/get', rootSet ? [rootSet] : []), 0);
   }
 }

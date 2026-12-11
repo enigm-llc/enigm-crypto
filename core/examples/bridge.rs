@@ -32,9 +32,9 @@ fn log_key() -> (signature::PrivateKey, Vec<u8>) {
     (key, public_key)
 }
 
-/// Four root keys, and a policy signed by two of them.
+/// Five root keys, and a policy signed by three of them.
 fn authority(now: u64) -> Result<Vec<u8>> {
-    let keys: Vec<root::PrivateKey> = (1..=4u8).map(|tag| root::PrivateKey { hybrid: signature::PrivateKey { ed25519: Zeroizing::new([tag; 32]), ml_dsa: Zeroizing::new([tag ^ 0x55; 32]) }, slh_dsa: Zeroizing::new([tag ^ 0x33; 96]) }).collect();
+    let keys: Vec<root::PrivateKey> = (1..=5u8).map(|tag| root::PrivateKey { hybrid: signature::PrivateKey { ed25519: Zeroizing::new([tag; 32]), ml_dsa: Zeroizing::new([tag ^ 0x55; 32]) }, slh_dsa: Zeroizing::new([tag ^ 0x33; 96]) }).collect();
     let roots = keys.iter().map(root::public_key).collect::<Result<Vec<_>>>()?;
     let policy = Policy {
         serial: 1,
@@ -51,7 +51,7 @@ fn authority(now: u64) -> Result<Vec<u8>> {
         witness_quorum_both: 0,
     };
     let encoded = policy.encode()?;
-    let signatures = (0..2usize).map(|index| Ok((index as u8, root::sign(&keys[index], &roots[index], policy::PURPOSE, &encoded, &[9; 32])?))).collect::<Result<Vec<_>>>()?;
+    let signatures = (0..3usize).map(|index| Ok((index as u8, root::sign(&keys[index], &roots[index], policy::PURPOSE, &encoded, &[9; 32])?))).collect::<Result<Vec<_>>>()?;
     let signed = Signed { policy: encoded, signatures }.encode()?;
     Ok(frame(&[&frame(&roots.iter().map(|root| &root[..]).collect::<Vec<_>>()), &signed]))
 }

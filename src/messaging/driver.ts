@@ -1,6 +1,8 @@
 import {decodeBase64, encodeBase64} from "../core/base64.js";
+import {encodeUtf8} from '../core/utf8.js';
 import {EcPqaiError} from './bridge.js';
 import type {MessagingClient} from './client.js';
+import {rootSetId} from './root-set.js';
 import type {QueueItem, ServiceClient} from './service.js';
 import type {Action, Content, ListChange, Notice, Peer} from './types.js';
 import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
@@ -8,7 +10,7 @@ import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 /** What the application gives the driver: time, a little storage, its root keys, and where events go. */
 export interface DriverHost {
   now(): number;
-  /** The four root public keys compiled into the application. */
+  /** The five root public keys compiled into the application, in order. */
   readonly roots: readonly Bytes[];
   /**
    * Writes the store's generation next to the storage key. The driver awaits
@@ -42,8 +44,8 @@ const answered = (error: unknown, status: number): boolean => (error as {status?
 
 /** What a device signs so that the service ties its signed-in session to it. Give it to `proveDevice`. */
 export function bindingChallenge(accountId: Bytes, deviceRowId: string, deviceId: Bytes, time: number): Bytes {
-  const row = Uint8Array.from(unescape(encodeURIComponent(deviceRowId)), character => character.charCodeAt(0));
-  const label = Uint8Array.from('EC-PQAI v1 device binding', character => character.charCodeAt(0));
+  const row = encodeUtf8(deviceRowId);
+  const label = encodeUtf8('EC-PQAI v1 device binding');
   return frame([label, accountId, row, deviceId, number(time)]);
 }
 
@@ -77,7 +79,7 @@ export class MessagingDriver {
     if (state.restored) throw new Error('Recover the restored store before refreshing.');
     await this.host.saveGeneration(state.generation);
     const now = this.host.now();
-    const policy = await this.api.policy();
+    const policy = await this.api.policy(rootSetId(this.host.roots));
     if (!this.policy || hex(this.policy) !== hex(policy)) {
       await this.host.saveGeneration(await this.client.usePolicy(policy, this.host.roots, now));
       this.policy = policy;
@@ -88,7 +90,7 @@ export class MessagingDriver {
     const start = checkpoint.note.indexOf(10) + 1;
     const end = checkpoint.note.indexOf(10, start);
     if (!Number.isSafeInteger(checkpoint.size) || checkpoint.size < 0 || !start || end < start ||
-        end - start > 16 || String.fromCharCode(...checkpoint.note.subarray(start, end)) !== String(checkpoint.size)) {
+        end - start > 16 || String.fromCodePoint(...checkpoint.note.subarray(start, end)) !== String(checkpoint.size)) {
       throw new Error('Inconsistent checkpoint size.');
     }
     if (checkpoint.size > size) {
@@ -176,24 +178,28 @@ export class MessagingDriver {
   /** Tries the packets the core keeps for a peer: it knows them across restarts, this driver does not. */
   private async retry(from: Peer): Promise<void> {
     for (const sid of await this.client.waitingSessions(from, this.host.now())) {
-      // A detached packet may carry the step later messages wait for, and the reverse: go on
-      // until neither brings anything.
-      for (;;) {
-        const retried = await this.client.retry(from, sid, this.host.now());
-        await this.host.saveGeneration((await this.client.state()).generation);
-        for (const message of retried) {
-          // The packet was acknowledged when it was kept; its capsule goes up now.
-          if (message.capsule) await this.api.putCapsule(message.messageId, message.capsule);
-          await this.open({conversationId: message.conversationId, messageId: message.messageId, from}, true);
-        }
-        const processed = await this.client.retryDetached(from, sid, this.host.now());
-        await this.host.saveGeneration((await this.client.state()).generation);
-        for (const {notice, actions} of processed) {
-          await this.host.onNotice?.(from, notice);
-          await this.act(actions);
-        }
-        if (!retried.length && !processed.length) break;
+      await this.retrySession(from, sid);
+    }
+  }
+
+  private async retrySession(from: Peer, sid: Bytes): Promise<void> {
+    // A detached packet may carry the step later messages wait for, and the reverse: go on
+    // until neither brings anything.
+    for (;;) {
+      const retried = await this.client.retry(from, sid, this.host.now());
+      await this.host.saveGeneration((await this.client.state()).generation);
+      for (const message of retried) {
+        // The packet was acknowledged when it was kept; its capsule goes up now.
+        if (message.capsule) await this.api.putCapsule(message.messageId, message.capsule);
+        await this.open({conversationId: message.conversationId, messageId: message.messageId, from}, true);
       }
+      const processed = await this.client.retryDetached(from, sid, this.host.now());
+      await this.host.saveGeneration((await this.client.state()).generation);
+      for (const {notice, actions} of processed) {
+        await this.host.onNotice?.(from, notice);
+        await this.act(actions);
+      }
+      if (!retried.length && !processed.length) break;
     }
   }
 
@@ -232,31 +238,35 @@ export class MessagingDriver {
       const items = await this.api.queue();
       if (!items.length) break;
       for (const item of items) {
-        try {
-          await this.take(item);
-        } catch (error) {
-          const status = statusOf(error);
-          if (status === 'waiting') {
-            // The core kept the packet; it opens after later packets of that sender, or once the sender is known.
-            await this.api.acknowledge(item.reference);
-            // A deleted message is gone whatever its packet waits for: the host hears of it now.
-            if (item.deleted && item.conversationId && item.messageId) {
-              await this.host.onDeleted?.({conversationId: item.conversationId, messageId: item.messageId, from: item.from});
-            }
-            await this.learn(item.from.accountId);
-            await this.retry(item.from);
-          } else if (status === 'rejected' || status === 'input') {
-            // It does not verify and never will: it leaves the queue.
-            await this.api.acknowledge(item.reference);
-          } else {
-            throw error;
-          }
-        }
+        await this.takeQueued(item);
         taken += 1;
       }
     }
     for (const report of await this.api.acceptances()) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
     return taken;
+  }
+
+  private async takeQueued(item: QueueItem): Promise<void> {
+    try {
+      await this.take(item);
+    } catch (error) {
+      const status = statusOf(error);
+      if (status === 'waiting') {
+        // The core kept the packet; it opens after later packets of that sender, or once the sender is known.
+        await this.api.acknowledge(item.reference);
+        // A deleted message is gone whatever its packet waits for: the host hears of it now.
+        if (item.deleted && item.conversationId && item.messageId) {
+          await this.host.onDeleted?.({conversationId: item.conversationId, messageId: item.messageId, from: item.from});
+        }
+        await this.learn(item.from.accountId);
+        await this.retry(item.from);
+      } else if (status === 'rejected' || status === 'input') {
+        // It does not verify and never will: it leaves the queue.
+        await this.api.acknowledge(item.reference);
+      } else {
+        throw error;
+      }
+    }
   }
 
   /** Moves the account's history key on: after removing a device, and when `maintain` says it is due. */
@@ -286,17 +296,7 @@ export class MessagingDriver {
     if (due.receiveKey) await this.api.publishKey('receive', due.receiveKey);
     if (due.policyExpired) await this.refresh();
 
-    const journal = await this.host.load('removing-device');
-    const pending = journal?.split(':', 1)[0];
-    if (pending && !/^[a-f0-9]{32}$/.test(pending)) throw new Error('Invalid pending device removal.');
-    const removals = new Set((await this.api.pendingRemovals()).map(hex));
-    if (pending && journal) await this.finishRemoval(pending, journal.slice(pending.length + 1));
-    for (const id of removals) {
-      if (id === pending) continue;
-      await this.host.save('removing-device', id);
-      await this.finishRemoval(id);
-    }
-    if (!pending && !removals.size && due.rotateHistory) await this.rotateHistory();
+    await this.finishRemovals(due.rotateHistory);
 
     const emptied = await this.api.emptiedAt();
     if (emptied !== undefined && emptied > (await this.held('emptied'))) {
@@ -307,6 +307,20 @@ export class MessagingDriver {
         await this.host.onEmptied?.();
       }
     }
+  }
+
+  private async finishRemovals(rotateHistory: boolean): Promise<void> {
+    const journal = await this.host.load('removing-device');
+    const pending = journal?.split(':', 1)[0];
+    if (pending && !/^[a-f0-9]{32}$/.test(pending)) throw new Error('Invalid pending device removal.');
+    const removals = new Set((await this.api.pendingRemovals()).map(hex));
+    if (pending && journal) await this.finishRemoval(pending, journal.slice(pending.length + 1));
+    for (const id of removals) {
+      if (id === pending) continue;
+      await this.host.save('removing-device', id);
+      await this.finishRemoval(id);
+    }
+    if (!pending && !removals.size && rotateHistory) await this.rotateHistory();
   }
 
   private async finishRemoval(id: string, rotationRecord = ''): Promise<void> {
@@ -350,7 +364,7 @@ export class MessagingDriver {
   }
 
   private async publishRemoval(id: string): Promise<void> {
-    const bytes = Uint8Array.from(id.match(/../g)!, pair => parseInt(pair, 16));
+    const bytes = Uint8Array.from(id.match(/../g)!, pair => Number.parseInt(pair, 16));
     const {entry, generation} = await this.client.removeDevice(bytes, this.host.now());
     await this.host.saveGeneration(generation);
     try {
