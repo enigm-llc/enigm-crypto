@@ -3,16 +3,28 @@
 const {Envelopes, LogOperator, MessagingClient, PolicyAuthority, nativeBridge} = require('@enigm/crypto/messaging');
 const {ed25519} = require('@noble/curves/ed25519.js');
 const {sha256} = require('@noble/hashes/sha2.js');
+const {encodeUtf8, decodeUtf8} = require('@enigm/crypto/core');
 
 export const DAY = 24 * 60 * 60 * 1000;
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-export const utf8 = text => Uint8Array.from(unescape(encodeURIComponent(text)), c => c.charCodeAt(0));
-export const fromUtf8 = bytes => decodeURIComponent(escape(String.fromCharCode(...bytes)));
+export const utf8 = encodeUtf8;
+export const fromUtf8 = decodeUtf8;
 const concat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
 const base64 = bytes => { let out = ''; for (let i = 0; i < bytes.length; i += 3) { const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0); out += B64[n >> 18] + B64[(n >> 12) & 63] + (i + 1 < bytes.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < bytes.length ? B64[n & 63] : '='); } return out; };
-const compare = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const compare = (a, b) => {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+};
 let counter = 0;
-export const random = length => { const out = new Uint8Array(length); for (let at = 0; at < length; at += 32) out.set(sha256(utf8(`check ${Date.now()} ${counter++}`)).subarray(0, Math.min(32, length - at)), at); return out; };
+export const random = length => {
+  const out = new Uint8Array(length);
+  for (let at = 0; at < length; at += 32) {
+    out.set(sha256(utf8(`check ${Date.now()} ${counter++}`)).subarray(0, Math.min(32, length - at)), at);
+  }
+  return out;
+};
 
 /** The policy, the log and its witness, and the device lists the log records. */
 export async function createService(now) {

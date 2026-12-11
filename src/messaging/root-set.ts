@@ -1,3 +1,4 @@
+import {encodeUtf8} from '../core/utf8.js';
 import {sha256} from '@noble/hashes/sha2.js';
 import {type Bytes, frame} from './wire.js';
 
@@ -5,7 +6,7 @@ import {type Bytes, frame} from './wire.js';
 export const ROOT_KEYS = 5;
 export const ROOT_SIGNATURES = 3;
 
-const LABEL = Uint8Array.from('EC-PQAI v1 root set', character => character.charCodeAt(0));
+const LABEL = encodeUtf8('EC-PQAI v1 root set');
 
 /**
  * Names the set of root keys compiled into an application: the first 16 bytes of

@@ -153,7 +153,6 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
     acceptList: async () => ({generation: 1, newEra: false, added: [], removed: []}),
   };
   let delivered = false;
-  const asked: string[] = [];
   const api = {
     queue: async () => {
       if (delivered) return [];
