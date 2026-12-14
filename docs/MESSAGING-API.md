@@ -364,3 +364,15 @@ Tests of the TypeScript layer run the core as a separate process:
 cargo build --release --example bridge --manifest-path core/Cargo.toml
 npm test
 ```
+
+### Live receive limits
+
+Keep the application ceiling in `receiveBudget`. On a service supporting the
+authenticated `queue/limits` operation, set `useServiceReceiveLimits: true` and
+`windowMs: 60000`. One request before each serialized pump returns the per-device
+and per-account packet limits for one minute. The driver applies the smaller
+value in each dimension to its own work units, including retries. A reduction
+preserves charges already in the rolling window. A later increase never exceeds
+the application ceiling. A missing or invalid response stops the pump before
+queue work. Retry with backoff. Leave the option unset on older services.
+The service independently enforces its packet counts at insertion time.

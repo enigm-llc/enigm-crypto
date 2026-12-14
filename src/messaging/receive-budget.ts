@@ -9,6 +9,22 @@ export interface ReceiveBudget {
   readonly perAccount: number;
 }
 
+export type ReceiveLimits = Pick<ReceiveBudget, 'perDevice' | 'perAccount'>;
+
+/** A service may tighten a local one-minute window but cannot enlarge or reset it. */
+export function effectiveReceiveBudget(local: ReceiveBudget, remote?: ReceiveLimits): ReceiveBudget {
+  const {windowMs, perDevice, perAccount} = local;
+  if (![windowMs, perDevice, perAccount].every(n => Number.isSafeInteger(n) && n > 0) || perAccount > perDevice) {
+    throw new RangeError('Invalid local receive budget.');
+  }
+  if (remote === undefined) return {windowMs, perDevice, perAccount};
+  if (windowMs !== 60_000 || ![remote.perDevice, remote.perAccount].every(n => Number.isSafeInteger(n) && n > 0)
+      || remote.perAccount >= remote.perDevice) {
+    throw new RangeError('Invalid service receive budget or time unit.');
+  }
+  return {windowMs, perDevice: Math.min(perDevice, remote.perDevice), perAccount: Math.min(perAccount, remote.perAccount)};
+}
+
 export class ReceiveDeferred extends Error {
   constructor(readonly retryAt: number) {
     super('Receive budget exhausted. Resume the queue at retryAt.');
@@ -20,11 +36,10 @@ const STORAGE = 'receive-window-v1';
 
 // The driver has one writer per device. Charge before work, including failed calls.
 // The durable window contains at most perDevice entries, independent of sender count.
-export async function admit(host: DriverHost, from: Peer): Promise<void> {
-  const {windowMs, perDevice, perAccount} = host.receiveBudget;
+export async function admit(host: DriverHost, from: Peer, remote?: ReceiveLimits): Promise<void> {
+  const {windowMs, perDevice, perAccount} = effectiveReceiveBudget(host.receiveBudget, remote);
   const now = host.now();
-  if (![windowMs, perDevice, perAccount].every(n => Number.isSafeInteger(n) && n > 0)
-      || perAccount > perDevice || !Number.isSafeInteger(now) || now < 0) {
+  if (!Number.isSafeInteger(now) || now < 0) {
     throw new RangeError('Invalid receive budget or clock.');
   }
   const raw = await host.load(STORAGE);
@@ -36,8 +51,10 @@ export async function admit(host: DriverHost, from: Peer): Promise<void> {
   const account = encodeBase64(from.accountId);
   const own = active.filter(e => e.account === account);
   if (own.length >= perAccount || active.length >= perDevice) {
-    const full = own.length >= perAccount ? own : active;
-    throw new ReceiveDeferred(full.reduce((first, e) => Math.min(first, e.at), Infinity) + windowMs);
+    // After a reduction several entries may have to expire before the next admission.
+    const ready = (rows: Entry[], cap: number) => rows.length < cap ? 0 :
+      rows.map(e => e.at).sort((a, b) => a - b)[rows.length - cap]! + windowMs;
+    throw new ReceiveDeferred(Math.max(ready(own, perAccount), ready(active, perDevice)));
   }
   active.push({at: now, account});
   await host.save(STORAGE, JSON.stringify(active));

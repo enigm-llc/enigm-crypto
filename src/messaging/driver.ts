@@ -1,4 +1,4 @@
-import {admit, ReceiveDeferred, type ReceiveBudget} from './receive-budget.js';
+import {admit, effectiveReceiveBudget, ReceiveDeferred, type ReceiveBudget, type ReceiveLimits} from './receive-budget.js';
 import {decodeBase64, encodeBase64} from "../core/base64.js";
 import {encodeUtf8} from '../core/utf8.js';
 import {EcPqaiError} from './bridge.js';
@@ -23,6 +23,8 @@ export interface DriverHost {
   save(name: string, value: string): Promise<void>;
   /** Measured limits shared by all queue routes and retries on this device. */
   readonly receiveBudget: ReceiveBudget;
+  /** Fetch service ceilings before each pump. Requires a local 60-second window. */
+  readonly useServiceReceiveLimits?: boolean;
   /** @deprecated Account verification is determined by the core. */
   knows?(accountId: Bytes): Promise<boolean>;
   /** A message arrived and was opened. */
@@ -200,7 +202,7 @@ export class MessagingDriver {
     // A detached packet may carry the step later messages wait for, and the reverse: go on
     // until neither brings anything.
     for (;;) {
-      await admit(this.host, from);
+      await admit(this.host, from, this.serviceLimits);
       const retried = await this.client.retry(from, sid, this.host.now());
       await this.host.saveGeneration((await this.client.state()).generation);
       for (const message of retried) {
@@ -256,8 +258,12 @@ export class MessagingDriver {
     }
   }
 
+  private serviceLimits: ReceiveLimits | undefined;
+
   /** Empties the queue of this device. Returns how many items it took. */
   async pump(): Promise<number> {
+    this.serviceLimits = this.host.useServiceReceiveLimits ? await this.api.receiveLimits() : undefined;
+    effectiveReceiveBudget(this.host.receiveBudget, this.serviceLimits);
     await this.resumeDeferredRetry();
     let taken = 0;
     for (;;) {
@@ -266,7 +272,7 @@ export class MessagingDriver {
       let deferred: ReceiveDeferred | undefined;
       for (const item of items) {
         try {
-          await admit(this.host, item.from);
+          await admit(this.host, item.from, this.serviceLimits);
         } catch (error) {
           if (!(error instanceof ReceiveDeferred)) throw error;
           deferred ??= error;

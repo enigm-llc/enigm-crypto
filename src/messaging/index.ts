@@ -9,4 +9,4 @@ export type * from './types.js';
 export {wasmBridge} from './wasm.js';
 export {Op, frame, unframe, type Bytes} from './wire.js';
 
-export {ReceiveDeferred, type ReceiveBudget} from './receive-budget.js';
+export {ReceiveDeferred, effectiveReceiveBudget, type ReceiveBudget, type ReceiveLimits} from './receive-budget.js';
