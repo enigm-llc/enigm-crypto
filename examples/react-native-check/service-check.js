@@ -60,7 +60,7 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
   await api.publishKey('receive', created.receiveKey);
   await request('POST', `${url}/dev/conversation`, frame([CONVERSATION, ACCOUNTS.first, ACCOUNTS.second]));
 
-  const heard = [];
+  let lastMessage;
   const kept = new Map();
   const driver = new MessagingDriver(client, api, {accountId, deviceId: created.deviceId}, {
     now: () => Date.now(),
@@ -71,7 +71,7 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
     load: async name => kept.get(name),
     save: async (name, value) => { kept.set(name, value); },
     receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50},
-    onMessage: async message => { heard.push(fromUtf8(message.content.body)); },
+    onMessage: async message => { lastMessage = fromUtf8(message.content.body); },
   });
 
   report('waiting for the other phone');
@@ -81,7 +81,7 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
     return driver.learn(other);
   });
 
-  const receive = () => until('a message', async () => ((await driver.pump()) && heard.length ? heard.slice(-1)[0] : undefined));
+  const receive = () => until('a message', async () => ((await driver.pump()) ? lastMessage : undefined));
   let result;
   if (role === 'first') {
     report('sending');
