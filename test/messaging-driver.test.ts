@@ -145,6 +145,7 @@ test('packets the core kept are tried again after the application restarts', asy
 test('a deleted message the core keeps waiting is still reported as deleted', async () => {
   const alice = {accountId: bytes(1).subarray(0, 16), deviceId: bytes(2).subarray(0, 16)};
   const deleted: string[] = [];
+  const order: string[] = [];
   const client = {
     receiveDeleted: async () => { throw new EcPqaiError('waiting'); },
     state: async () => ({generation: 3}),
@@ -159,7 +160,7 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
       delivered = true;
       return [{reference: 1, from: alice, conversationId: bytes(3).subarray(0, 16), messageId: bytes(4).subarray(0, 16), contentHash: new Uint8Array(64), packet: new Uint8Array(80), deleted: true, epoch: 0}];
     },
-    acknowledge: async () => {},
+    acknowledge: async () => { order.push('ack'); },
     acceptances: async () => [],
     accountProof: async () => undefined,
     policy: async () => new Uint8Array(),
@@ -167,7 +168,7 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
   const host: DriverHost = {
     now: () => 1_800_000_000_000,
     roots: ROOTS,
-    saveGeneration: async () => {},
+    saveGeneration: async generation => { order.push(String(generation)); },
     load: async () => undefined,
     save: async () => {},
     knows: async () => true,
@@ -179,6 +180,11 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
   // Learning the sender is not what this checks.
   (driver as unknown as {learn: () => Promise<undefined>}).learn = async () => undefined;
   assert.equal(await driver.pump(), 1);
+  assert.deepEqual(order.slice(0, 2), ['3', 'ack']);
+  delivered = false;
+  host.saveGeneration = async () => { throw new Error('storage unavailable'); };
+  await assert.rejects(driver.pump(), /storage unavailable/u);
+  assert.equal(order.filter(entry => entry === 'ack').length, 1);
   assert.deepEqual(deleted, [Buffer.from(bytes(4).subarray(0, 16)).toString('hex')]);
 });
 

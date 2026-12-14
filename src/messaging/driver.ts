@@ -252,7 +252,8 @@ export class MessagingDriver {
     } catch (error) {
       const status = statusOf(error);
       if (status === 'waiting') {
-        // The core kept the packet; it opens after later packets of that sender, or once the sender is known.
+        // Persist the store generation before the service drops its copy of the packet.
+        await this.host.saveGeneration((await this.client.state()).generation);
         await this.api.acknowledge(item.reference);
         // A deleted message is gone whatever its packet waits for: the host hears of it now.
         if (item.deleted && item.conversationId && item.messageId) {
