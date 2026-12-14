@@ -110,3 +110,14 @@ test('shipped documents cite private names only inside a citation block', () => 
   assert.equal(internalContent(cite(leak),markers),'internal tooling or local path');
  assert.equal(internalContent('Acmecorp is not a marker here.\n',[]),null);
 });
+
+test('private marker is confined to the protected release build', () => {
+ const workflow = (name: string) => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+ assert.doesNotMatch(workflow('ci'), /ENIGM_PRIVATE_MARKERS/u);
+ const release = workflow('release');
+ const build = release.split('\n  build:\n')[1]!.split('\n  attest:\n')[0]!;
+ assert.match(build, /^    environment: release$/mu);
+ assert.match(build, /secrets\.ENIGM_PRIVATE_MARKERS/u);
+ assert.match(build, /ENIGM_REQUIRE_PRIVATE_MARKERS: '1'/u);
+ assert.doesNotMatch(release, /pull_request/u);
+});
