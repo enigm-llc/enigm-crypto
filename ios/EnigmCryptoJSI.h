@@ -9,8 +9,12 @@
 
 #include <jsi/jsi.h>
 
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
 #include <array>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
@@ -184,6 +188,37 @@ inline void installAttachmentCodec(jsi::Runtime &rt, jsi::Object &binding) {
   });
 }
 
+// Apple secondary threads can have only 512 KiB. ML-DSA expands its key
+// on the stack. Keep JSI and the caller's views on the runtime thread and
+// synchronously join the worker before using the result or releasing inputs.
+template <typename Operation>
+inline int32_t withDsaStack(Operation operation) {
+#if defined(__APPLE__)
+  struct Work {
+    Operation &run;
+    int32_t result;
+  } work{operation, -1};
+  pthread_attr_t attr;
+  if (pthread_attr_init(&attr) != 0) return -1;
+  pthread_t worker;
+  const auto entry = [](void *opaque) noexcept -> void * {
+    auto &job = *static_cast<Work *>(opaque);
+    job.result = job.run();
+    return nullptr;
+  };
+  const bool launched = pthread_attr_setstacksize(&attr, 4 * 1024 * 1024) == 0 &&
+                        pthread_create(&worker, &attr, entry, &work) == 0;
+  pthread_attr_destroy(&attr);
+  if (!launched) return -1;
+  // A joinable, privately owned thread cannot normally fail to join. Never
+  // return to JS while the worker could still hold pointers into its buffers.
+  if (pthread_join(worker, nullptr) != 0) std::terminate();
+  return work.result;
+#else
+  return operation();
+#endif
+}
+
 inline void install(jsi::Runtime &rt) {
   if (enigm_crypto_abi_version() != 2) return;
   jsi::Object binding(rt);
@@ -193,21 +228,27 @@ inline void install(jsi::Runtime &rt) {
   define(rt, binding, "mlDsa65PublicKey", 1, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 1);
     auto [seed] = inputs<1>(rt, args);
-    return output(rt, ENIGM_MLDSA65_PUBLIC_KEY, [&](uint8_t *out) { return enigm_mldsa65_public_key(seed.data, seed.size, out); });
+    return output(rt, ENIGM_MLDSA65_PUBLIC_KEY, [&](uint8_t *out) {
+      return withDsaStack([=] { return enigm_mldsa65_public_key(seed.data, seed.size, out); });
+    });
   });
   define(rt, binding, "mlDsa65Sign", 5, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 5);
     auto [seed, publicKey, message, context, entropy] = inputs<5>(rt, args);
     return output(rt, ENIGM_MLDSA65_SIGNATURE, [&](uint8_t *out) {
-      return enigm_mldsa65_sign(seed.data, seed.size, publicKey.data, publicKey.size, message.data, message.size,
+      return withDsaStack([=] {
+        return enigm_mldsa65_sign(seed.data, seed.size, publicKey.data, publicKey.size, message.data, message.size,
                                 context.data, context.size, entropy.data, entropy.size, out);
+      });
     });
   });
   define(rt, binding, "mlDsa65Verify", 4, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 4);
     auto [publicKey, message, context, signature] = inputs<4>(rt, args);
-    const int32_t code = enigm_mldsa65_verify(publicKey.data, publicKey.size, message.data, message.size, context.data,
+    const int32_t code = withDsaStack([=] {
+      return enigm_mldsa65_verify(publicKey.data, publicKey.size, message.data, message.size, context.data,
                                               context.size, signature.data, signature.size);
+    });
     if (code < 0) fail(rt, code);
     return jsi::Value(code == 1);
   });
