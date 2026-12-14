@@ -45,6 +45,13 @@ export const assertLength = (value: Uint8Array, length: number, label: string): 
   if (value.length !== length) throw new Error(`${label} must contain exactly ${length} bytes.`);
 };
 
+export const checkSupplementalSecret = (value: Uint8Array | undefined): Uint8Array | undefined => {
+  if (value !== undefined && (!(value instanceof Uint8Array) || value.length < 32)) {
+    throw new Error('Supplemental secret must be a byte array of at least 32 bytes.');
+  }
+  return value;
+};
+
 export const clone = (value: Uint8Array): Uint8Array => new Uint8Array(value);
 
 export const wipe = (...values: readonly Uint8Array[]): void => {
