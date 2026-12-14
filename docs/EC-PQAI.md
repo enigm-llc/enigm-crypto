@@ -521,8 +521,10 @@ A setup is processed before its sender is known, and costs the receiver
 three decapsulations. The checks of steps 1 to 3 need no private key and
 come first. The service limits the setups it accepts per sending device and
 receiver. A receiver processes at most 20 setups an hour from devices of
-accounts it has no conversation with and keeps the rest waiting; a device
-whose setup opens but fails step 5 or 6 is ignored for an hour.
+accounts without a current local verification mark and keeps the rest waiting.
+This applies to messages, deletions, detached packets and retries. Linking with
+a secret code is a separate operation. A caller hint cannot grant an exemption.
+A device whose setup opens but fails step 5 or 6 is ignored for an hour.
 
 ### 7.4 Epochs and steps
 
@@ -1696,7 +1698,7 @@ defect whatever else it achieves.
 | Policy lifetime, grace | 90 days, 30 days |
 | Witness freshness | 24 hours |
 | Witness quorum in production | 3 of 4 operators |
-| Setups processed from unknown accounts | 20 an hour |
+| Setups processed from unverified accounts | 20 an hour |
 | Checkpoint interval | 2 minutes |
 | Attachment chunk | 65,536 bytes |
 | Clock tolerance | 5 minutes |

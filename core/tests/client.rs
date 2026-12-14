@@ -545,6 +545,10 @@ fn setups_from_unknown_accounts_are_limited() {
         let delivery = Delivery { from: &stranger.peer(), conversation_id: &CONVERSATION, message_id: &message_id(&sent.object.bytes), content_hash: &sent.object.content_hash, packet: &sent.packets[0].1 };
         results.push(bob.client.receive(&delivery, false, NOW).map(|_| ()));
         if tag == 121 {
+            // Neither an application hint nor another delivery route grants an exemption.
+            assert!(matches!(bob.client.receive(&delivery, true, NOW), Err(Error::Waiting)));
+            assert!(matches!(bob.client.receive_detached(delivery.from, delivery.packet, NOW), Err(Error::Waiting)));
+            assert!(matches!(bob.client.receive_deleted(delivery.from, delivery.content_hash, delivery.packet, true, NOW), Err(Error::Waiting)));
             // An hour later there is room again.
             assert!(bob.client.receive(&delivery, false, NOW + 61 * 60 * 1000).is_ok());
         }
