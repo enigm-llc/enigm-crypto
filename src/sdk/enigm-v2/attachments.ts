@@ -1,3 +1,5 @@
+import { attachmentLimit, type EnigmAttachmentLimits } from "./attachment-limits.js";
+export type { EnigmAttachmentLimits } from "./attachment-limits.js";
 import { engine } from "../../core/engine.js";
 import { sha256 } from "../../core/primitives.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -14,13 +16,6 @@ import {
   decryptContent,
 } from "../../protocols/payload.js";
 export type EnigmAttachment = { version: 2; nonce: string; ciphertext: string };
-export type EnigmAttachmentLimits = { maximumPlaintextBytes?: number };
-const attachmentLimit = (limits: EnigmAttachmentLimits): number => {
-  const maximum = limits.maximumPlaintextBytes ?? 8 * 1024 * 1024;
-  if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 128 * 1024 * 1024)
-    throw new Error("Invalid attachment size limit.");
-  return maximum;
-};
 const base64Length = (length: number): number => 4 * Math.ceil(length / 3);
 const context = utf8("enigm-crypto-v2-attachment");
 // Bound the string before converting it in JSI. The native codec handles only
@@ -42,7 +37,7 @@ export const encryptEnigmAttachment = (
   encrypted: EnigmAttachment;
   fileKey: string;
 } => {
-  const maximum = attachmentLimit(limits);
+  const maximum = attachmentLimit(limits, "maximumSendBytes");
   if (plaintext.length > maximum) throw new Error("Attachment exceeds size limit.");
   const key = generateContentKey(randomSource);
   let encoded: Uint8Array | undefined;
@@ -77,7 +72,7 @@ export const decryptEnigmAttachment = (
   if (encrypted.version !== 2)
     throw new Error("Invalid EnigmV2 encrypted attachment.");
   if (typeof encrypted.ciphertext !== "string") throw new Error("Invalid attachment ciphertext.");
-  const maximum = attachmentLimit(limits);
+  const maximum = attachmentLimit(limits, "maximumReceiveBytes");
   const key = decodeBase64(fileKey, 32);
   let encoded: Uint8Array | undefined;
   let plaintext: Uint8Array | undefined;
