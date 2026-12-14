@@ -108,10 +108,87 @@ inline void define(jsi::Runtime &rt, jsi::Object &target, const char *name, unsi
   target.setProperty(rt, name, jsi::Function::createFromHostFunction(rt, jsi::PropNameID::forAscii(rt, name), arity, std::move(body)));
 }
 
+// Optional v2 attachment codec. Only ciphertext crosses the string boundary.
+// Invalid or legacy text returns undefined for the existing strict TS parser.
+constexpr char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+inline void encode64(Bytes input, uint8_t *dst) {
+  for (size_t i = 0; i < input.size; i += 3) {
+    uint32_t word = uint32_t(input.data[i]) << 16;
+    if (i + 1 < input.size) word |= uint32_t(input.data[i + 1]) << 8;
+    if (i + 2 < input.size) word |= input.data[i + 2];
+    *dst++ = kAlphabet[word >> 18];
+    *dst++ = kAlphabet[(word >> 12) & 63];
+    *dst++ = i + 1 < input.size ? kAlphabet[(word >> 6) & 63] : '=';
+    *dst++ = i + 2 < input.size ? kAlphabet[word & 63] : '=';
+  }
+}
+
+inline jsi::Value decode64(jsi::Runtime &rt, Bytes input, size_t limit) {
+  static const auto index = [] {
+    std::array<uint8_t, 256> table{};
+    table.fill(255);
+    for (size_t i = 0; i < 64; ++i) table[static_cast<uint8_t>(kAlphabet[i])] = i;
+    return table;
+  }();
+  const size_t n = input.size;
+  const auto *p = input.data;
+  if (!n || n % 4 || n > 4 * ((limit + 2) / 3)) return jsi::Value::undefined();
+  const size_t pad = p[n - 1] != '=' ? 0 : (p[n - 2] == '=' ? 2 : 1);
+  const size_t length = n / 4 * 3 - pad;
+  if (length > limit) return jsi::Value::undefined();
+  for (size_t i = 0; i < n - pad; ++i) {
+    if (index[p[i]] == 255) return jsi::Value::undefined();
+  }
+  const auto last = index[p[n - pad - 1]];
+  if ((pad == 1 && (last & 3)) || (pad == 2 && (last & 15))) return jsi::Value::undefined();
+  return output(rt, length, [&](uint8_t *out) {
+    size_t j = 0;
+    for (size_t i = 0; i < n; i += 4) {
+      const auto a = index[p[i]], b = index[p[i+1]], c = index[p[i+2]], d = index[p[i+3]];
+      out[j++] = (a << 2) | (b >> 4);
+      if (j < length) out[j++] = (b << 4) | (c >> 2);
+      if (j < length) out[j++] = (c << 6) | d;
+    }
+    return 0;
+  });
+}
+
+inline void installAttachmentCodec(jsi::Runtime &rt, jsi::Object &binding) {
+  define(rt, binding, "attachmentEncode", 2, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+    expectArguments(rt, count, 2);
+    if (!args[1].isBool()) fail(rt, -1);
+    auto view = readView(rt, args[0]);
+    const auto bytes = resolve(rt, view);
+    if (bytes.size > kMaxVariableOutput + 16) fail(rt, -1);
+    const size_t n = 4 * ((bytes.size + 2) / 3);
+    if (args[1].getBool()) {
+      std::string text(n, ' ');
+      encode64(bytes, reinterpret_cast<uint8_t *>(text.data()));
+      return jsi::String::createFromAscii(rt, text);
+    }
+    if (n > kMaxVariableOutput) fail(rt, -1);
+    return output(rt, n, [&](uint8_t *dst) { encode64(bytes, dst); return 0; });
+  });
+  define(rt, binding, "attachmentDecode", 2, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+    expectArguments(rt, count, 2);
+    if (!args[1].isNumber()) fail(rt, -1);
+    const double limit = args[1].getNumber();
+    if (!(limit >= 0 && limit <= kMaxVariableOutput + 16) || size_t(limit) != limit) fail(rt, -1);
+    if (args[0].isString()) {
+      const auto text = args[0].getString(rt).utf8(rt);
+      return decode64(rt, {reinterpret_cast<const uint8_t *>(text.data()), text.size()}, size_t(limit));
+    }
+    auto view = readView(rt, args[0]);
+    return decode64(rt, resolve(rt, view), size_t(limit));
+  });
+}
+
 inline void install(jsi::Runtime &rt) {
   if (enigm_crypto_abi_version() != 2) return;
   jsi::Object binding(rt);
   binding.setProperty(rt, "abiVersion", 2);
+  installAttachmentCodec(rt, binding);
 
   define(rt, binding, "mlDsa65PublicKey", 1, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) {
     expectArguments(rt, count, 1);

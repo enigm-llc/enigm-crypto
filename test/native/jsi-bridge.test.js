@@ -97,5 +97,26 @@ sealed[0] ^= 1;
 rejects(function () { native.aes256GcmDecrypt(key, nonce, new Uint8Array(0), sealed); }, 'ENIGM_NATIVE_REJECTED', 'tampered AES-GCM ciphertext');
 rejects(function () { native.aes256GcmDecrypt(key, nonce, new Uint8Array(0), new Uint8Array(15)); }, 'ENIGM_NATIVE_REJECTED', 'AES-GCM ciphertext shorter than its tag');
 
+['Zg==', 'Zm8=', 'Zm9v', '//8='].forEach(function (text, i) {
+  var bytes = [ascii('f'), ascii('fo'), ascii('foo'), new Uint8Array([255, 255])][i];
+  var view = new Uint8Array(bytes.length + 3);
+  view.set(bytes, 1);
+  view = view.subarray(1, 1 + bytes.length);
+  check(native.attachmentEncode(view, true) === text, 'text encode ' + text);
+  check(hex(native.attachmentEncode(view, false)) === hex(ascii(text)), 'byte encode ' + text);
+  check(hex(native.attachmentDecode(text, bytes.length)) === hex(bytes), 'string decode ' + text);
+  check(hex(native.attachmentDecode(ascii(text), bytes.length)) === hex(bytes), 'byte decode ' + text);
+  check(native.attachmentDecode(text, bytes.length - 1) === undefined, 'exact bound ' + text);
+});
+['Zh==', 'Zm9=', 'Z===', 'Zg', 'A=BC', '!!!!', 'Zm v', 'Zg==\n', 'Zg==\u0100'].forEach(function (text) {
+  check(native.attachmentDecode(text, 100) === undefined, 'delegate invalid input ' + text);
+});
+[NaN, Infinity, -1, 1.5, 67108881].forEach(function (limit) {
+  rejects(function () { native.attachmentDecode('AAAA', limit); }, 'ENIGM_NATIVE_INPUT', 'invalid bound');
+});
+rejects(function () {
+  native.attachmentEncode({buffer: new ArrayBuffer(4), byteOffset: 2, byteLength: 3}, false);
+}, 'ENIGM_NATIVE_INPUT', 'oversized codec view');
+
 print('JSI bridge in Hermes: ' + (checks - failures) + '/' + checks + ' checks passed');
 failures;

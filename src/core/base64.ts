@@ -1,12 +1,29 @@
 const BASE64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const base64Index = (character: number): number => {
-  if (character >= 0x41 && character <= 0x5a) return character - 0x41;
-  if (character >= 0x61 && character <= 0x7a) return character - 0x61 + 26;
-  if (character >= 0x30 && character <= 0x39) return character - 0x30 + 52;
-  if (character === 0x2b) return 62;
-  return character === 0x2f ? 63 : -1;
+const alphabet = new Uint8Array(64);
+const indices = new Int16Array(256).fill(-1);
+for (let i = 0; i < 64; i++) {
+  alphabet[i] = BASE64_ALPHABET.charCodeAt(i);
+  indices[alphabet[i]!] = i;
+}
+const base64Index = (character: number): number => indices[character] ?? -1;
+
+// Base64 is ASCII. Produce wipeable UTF-8 bytes directly for the v2 envelope.
+export const encodeBase64Bytes = (value: Uint8Array): Uint8Array => {
+  const output = new Uint8Array(4 * Math.ceil(value.length / 3));
+  let j = 0;
+  for (let i = 0; i < value.length; i += 3) {
+    const word = (value[i]! << 16) | ((value[i+1] ?? 0) << 8) | (value[i+2] ?? 0);
+    output[j++] = alphabet[word >>> 18]!;
+    output[j++] = alphabet[(word >>> 12) & 63]!;
+    output[j++] = alphabet[(word >>> 6) & 63]!;
+    output[j++] = alphabet[word & 63]!;
+  }
+  if (value.length % 3 !== 0) output[j-1] = 61;
+  if (value.length % 3 === 1) output[j-2] = 61;
+  return output;
 };
+
 export const encodeBase64 = (value: Uint8Array): string => {
   let output = "";
   for (let offset = 0; offset < value.length; offset += 3) {
@@ -64,23 +81,40 @@ export const decodeBase64 = (value: string, maximumBytes?: number): Uint8Array =
   const length = (value.length / 4) * 3 - padding;
   if (maximumBytes !== undefined && length > maximumBytes) throw new Error("Base64 value is too large.");
   const output = new Uint8Array(length);
-  let outputOffset = 0;
-  for (let offset = 0; offset < value.length; offset += 4) {
-    const packed =
-      (base64Index(value.charCodeAt(offset)) << 18) |
-      (base64Index(value.charCodeAt(offset + 1)) << 12) |
-      ((value.charCodeAt(offset + 2) === 0x3d
-        ? 0
-        : base64Index(value.charCodeAt(offset + 2))) << 6) |
-      (value.charCodeAt(offset + 3) === 0x3d
-        ? 0
-        : base64Index(value.charCodeAt(offset + 3)));
-    if (outputOffset < output.length)
-      output[outputOffset++] = (packed >>> 16) & 0xff;
-    if (outputOffset < output.length)
-      output[outputOffset++] = (packed >>> 8) & 0xff;
-    if (outputOffset < output.length) output[outputOffset++] = packed & 0xff;
+  decodeValidated(value, output);
+  return output;
+};
+
+// Only called after validating every digit, the final padding bits and the size.
+// A trailing '=' has index -1, so skip its corresponding output byte.
+const decodeValidated = (value: string | Uint8Array, output: Uint8Array): void => {
+  let j = 0;
+  for (let i = 0; i < value.length; i += 4) {
+    const a = indices[typeof value === "string" ? value.charCodeAt(i) : value[i]!]!;
+    const b = indices[typeof value === "string" ? value.charCodeAt(i+1) : value[i+1]!]!;
+    const c = indices[typeof value === "string" ? value.charCodeAt(i+2) : value[i+2]!]!;
+    const d = indices[typeof value === "string" ? value.charCodeAt(i+3) : value[i+3]!]!;
+    output[j++] = (a << 2) | (b >>> 4);
+    if (c >= 0) output[j++] = (b << 4) | (c >>> 2);
+    if (d >= 0) output[j++] = (c << 6) | d;
   }
+};
+
+const decodeAscii = (value: Uint8Array, maximum?: number): Uint8Array | undefined => {
+  const n = value.length;
+  if (n === 0 || n % 4 !== 0) return undefined;
+  const padding = value[n-1] !== 61 ? 0 : value[n-2] === 61 ? 2 : 1;
+  const end = n - padding;
+  // Whitespace and non-ASCII require the legacy UTF-8 parser.
+  for (let i = 0; i < end; i++) {
+    if (indices[value[i]!]! < 0) return undefined;
+  }
+  checkBase64Size(n, maximum);
+  checkCanonicalPadding(indices[value[end-1]!]!, padding);
+  const length = n / 4 * 3 - padding;
+  if (maximum !== undefined && length > maximum) throw new Error("Base64 value is too large.");
+  const output = new Uint8Array(length);
+  decodeValidated(value, output);
   return output;
 };
 
@@ -140,6 +174,8 @@ export const decodeBase64Utf8 = (
   maximumBytes?: number
 ): Uint8Array => {
   checkBase64Size(0, maximumBytes);
+  const ascii = decodeAscii(value, maximumBytes);
+  if (ascii) return ascii;
   let encodedLength = 0;
   let padding = 0;
   let lastValue = -1;
