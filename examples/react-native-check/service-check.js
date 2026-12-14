@@ -71,7 +71,7 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
     saveGeneration: async () => {},
     load: async name => kept.get(name),
     save: async (name, value) => { kept.set(name, value); },
-    knows: async () => true,
+    receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50},
     onMessage: async message => { heard.push(fromUtf8(message.content.body)); },
   });
 

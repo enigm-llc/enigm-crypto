@@ -723,7 +723,7 @@ test('refresh anchors each update and resumes from the verified checkpoint', {sk
     };
     const driver = new MessagingDriver(alice.client, api as ServiceClient, alice.peer, {
       now: () => NOW, roots: service.roots, saveGeneration: async generation => { generations.push(generation); },
-      load: async () => undefined, save: async () => {}, knows: async () => true, onMessage: async () => {},
+      load: async () => undefined, save: async () => {}, receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50}, onMessage: async () => {},
     });
     await driver.refresh();
     const after = await alice.client.state();

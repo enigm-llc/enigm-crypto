@@ -262,7 +262,13 @@ application does not have to: it keeps the policy and the checkpoint
 current, learns accounts from the log, sends (making the sessions that are
 missing), empties the queue, and does the upkeep. The application gives it
 time, its root keys, a place for the generation and two small values, and
-where events go.
+where events go. Provide positive integer limits in `receiveBudget` with
+`windowMs`, `perDevice` and `perAccount` based on measured rotation and reconnect
+traffic. Use one serialized driver and durable, device-scoped storage. Each
+delivery or retry round costs one unit. On `ReceiveDeferred`, schedule another
+pump at `retryAt` (milliseconds since epoch). A deferred delivery remains on
+the service. Apply independent admission at the service and to direct core
+calls outside the driver. Legacy account hints do not grant an exemption.
 
 ```ts
 import {MessagingDriver} from '@enigm/crypto/messaging';
@@ -273,7 +279,7 @@ const driver = new MessagingDriver(client, api, {accountId, deviceId}, {
   saveGeneration: generation => keychain.write('generation', generation),
   load: name => settings.get(name),
   save: (name, value) => settings.set(name, value),
-  knows: accountId => contacts.has(accountId),
+  receiveBudget: measuredDeviceLimits,
   onMessage: message => inbox.add(message),
   onListChange: (accountId, change) => chat.systemMessage(accountId, change),
   onAlert: reason => alerts.show(reason),

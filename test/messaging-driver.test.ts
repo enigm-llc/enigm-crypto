@@ -57,7 +57,7 @@ function world(history: {epoch: number; check: Uint8Array}) {
     saveGeneration: async () => {},
     load: async name => saved.get(name),
     save: async (name, value) => { saved.set(name, value); },
-    knows: async () => true,
+    receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50},
     onMessage: async () => {},
   };
   const self = {accountId: bytes(9).subarray(0, 16), deviceId: bytes(8).subarray(0, 16)};
@@ -130,7 +130,7 @@ test('packets the core kept are tried again after the application restarts', asy
     saveGeneration: async () => {},
     load: async () => undefined,
     save: async () => {},
-    knows: async () => true,
+    receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50},
     onMessage: async () => {},
     onNotice: async (_from, notice) => { notices.push(notice.kind); },
   };
@@ -171,7 +171,7 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
     saveGeneration: async generation => { order.push(String(generation)); },
     load: async () => undefined,
     save: async () => {},
-    knows: async () => true,
+    receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50},
     onMessage: async () => {},
     onDeleted: async message => { deleted.push(Buffer.from(message.messageId).toString('hex')); },
   };
@@ -200,7 +200,7 @@ test('the driver asks for the policy of its own root set', async () => {
   };
   const host: DriverHost = {
     now: () => 1_800_000_000_000, roots: ROOTS, saveGeneration: async () => {}, load: async () => undefined,
-    save: async () => {}, knows: async () => true, onMessage: async () => {},
+    save: async () => {}, receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50}, onMessage: async () => {},
   };
   const self = {accountId: bytes(9).subarray(0, 16), deviceId: bytes(8).subarray(0, 16)};
   await new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, self, host).refresh();
@@ -218,4 +218,64 @@ test('a root set is named by its five keys in order', () => {
   assert.throws(() => rootSetId(ROOTS.slice(0, 4)), TypeError);
   assert.throws(() => rootSetId([...ROOTS.slice(0, 4), Uint8Array.from(ROOTS[0]!)]), /must be distinct/);
   assert.throws(() => rootSetId([...ROOTS.slice(0, 4), new Uint8Array()]), TypeError);
+});
+
+test('one durable receive window spans queue routes and preserves room for other accounts', async () => {
+  let now = 1000;
+  const storage = new Map<string, string>();
+  const host: DriverHost = {
+    now: () => now, roots: ROOTS, saveGeneration: async () => {}, onMessage: async () => {},
+    receiveBudget: {perDevice: 2, perAccount: 1, windowMs: 100},
+    load: async name => storage.get(name), save: async (name, value) => { storage.set(name, value); },
+  };
+  const peer = (id: number) => ({accountId: bytes(id).slice(0, 16), deviceId: bytes(2).slice(0, 16)});
+  const message = {conversationId: bytes(3), messageId: bytes(4), contentHash: bytes(5), deleted: true};
+  const page = [{reference: 1, from: peer(1)}, {...message, reference: 2, from: peer(1)},
+    {...message, reference: 3, from: peer(2)}, {reference: 4, from: peer(3)}];
+  const ack: number[] = [];
+  const api = {
+    queue: async () => page.filter(item => !ack.includes(item.reference)),
+    acknowledge: async (ref: number) => { ack.push(ref); }, acceptances: async () => [],
+  };
+  const receive = async () => ({generation: 1, actions: []});
+  const client = {receiveDeleted: receive, receiveDetached: receive};
+  const restart = () => new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, peer(9), host);
+  await assert.rejects(restart().pump(), {retryAt: 1100});
+  assert.deepEqual(ack, [1, 3]);
+  await assert.rejects(restart().pump(), {retryAt: 1100});
+  assert.deepEqual(ack, [1, 3]);
+  now = 1100;
+  assert.equal(await restart().pump(), 2);
+  assert.deepEqual(ack, [1, 3, 2, 4]);
+});
+
+test('a deferred retry resumes at the next session after restart without another delivery', async () => {
+  let now = 1000;
+  const storage = new Map<string, string>();
+  const host: DriverHost = {
+    now: () => now, roots: ROOTS, saveGeneration: async () => {}, onMessage: async () => {},
+    receiveBudget: {perDevice: 2, perAccount: 2, windowMs: 100},
+    load: async name => storage.get(name), save: async (name, value) => { storage.set(name, value); },
+  };
+  const from = {accountId: bytes(1).slice(0, 16), deviceId: bytes(2).slice(0, 16)};
+  const tried: number[] = [];
+  let ack = false;
+  const api = {
+    queue: async () => ack ? [] : [{reference: 1, from, conversationId: bytes(3), messageId: bytes(4), contentHash: bytes(5)}],
+    acknowledge: async () => { ack = true; }, acceptances: async () => [], object: async () => bytes(7),
+  };
+  const client = {
+    receive: async () => ({generation: 1, actions: []}), read: async () => ({}),
+    waitingSessions: async () => [bytes(6).slice(0, 8), bytes(7).slice(0, 8)],
+    state: async () => ({generation: 2}),
+    retry: async (_peer: unknown, sid: Uint8Array) => { tried.push(sid[0]!); return []; },
+    retryDetached: async () => [],
+  };
+  const restart = () => new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, from, host);
+  await assert.rejects(restart().pump(), {retryAt: 1100});
+  assert.deepEqual(tried, [6]);
+  now = 1100;
+  assert.equal(await restart().pump(), 0);
+  assert.deepEqual(tried, [6, 7]);
+  assert.equal(storage.get('deferred-retry'), '');
 });

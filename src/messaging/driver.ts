@@ -1,3 +1,4 @@
+import {admit, ReceiveDeferred, type ReceiveBudget} from './receive-budget.js';
 import {decodeBase64, encodeBase64} from "../core/base64.js";
 import {encodeUtf8} from '../core/utf8.js';
 import {EcPqaiError} from './bridge.js';
@@ -20,8 +21,10 @@ export interface DriverHost {
   /** Durable per-device driver state, including an unfinished removal and its encrypted history packets. */
   load(name: string): Promise<string | undefined>;
   save(name: string, value: string): Promise<void>;
-  /** Whether the user has a conversation with this account. A setup from an unknown account is rate limited by the core. */
-  knows(accountId: Bytes): Promise<boolean>;
+  /** Measured limits shared by all queue routes and retries on this device. */
+  readonly receiveBudget: ReceiveBudget;
+  /** @deprecated Account verification is determined by the core. */
+  knows?(accountId: Bytes): Promise<boolean>;
   /** A message arrived and was opened. */
   onMessage(message: {conversationId: Bytes; messageId: Bytes; from: Peer; content: Content; late: boolean}): Promise<void>;
   /** A message was deleted by its sender before it reached this device. */
@@ -176,9 +179,20 @@ export class MessagingDriver {
   }
 
   /** Tries the packets the core keeps for a peer: it knows them across restarts, this driver does not. */
-  private async retry(from: Peer): Promise<void> {
-    for (const sid of await this.client.waitingSessions(from, this.host.now())) {
-      await this.retrySession(from, sid);
+  private async retry(from: Peer, remaining?: readonly Bytes[]): Promise<void> {
+    const sessions = remaining ?? await this.client.waitingSessions(from, this.host.now());
+    for (const [index, sid] of sessions.entries()) {
+      try {
+        await this.retrySession(from, sid);
+      } catch (error) {
+        if (error instanceof ReceiveDeferred) {
+          // Resume at this session. Revisiting earlier blocked sessions could consume
+          // every new window before later sessions get a turn.
+          const journal = frame([from.accountId, from.deviceId, ...sessions.slice(index)]);
+          await this.host.save('deferred-retry', encodeBase64(journal));
+        }
+        throw error;
+      }
     }
   }
 
@@ -186,6 +200,7 @@ export class MessagingDriver {
     // A detached packet may carry the step later messages wait for, and the reverse: go on
     // until neither brings anything.
     for (;;) {
+      await admit(this.host, from);
       const retried = await this.client.retry(from, sid, this.host.now());
       await this.host.saveGeneration((await this.client.state()).generation);
       for (const message of retried) {
@@ -214,7 +229,7 @@ export class MessagingDriver {
       return;
     }
     const message = {conversationId: item.conversationId, messageId: item.messageId, from: item.from};
-    const known = await this.host.knows(item.from.accountId);
+    const known = false; // Never grant an exemption through the legacy wire hint.
     if (item.deleted) {
       const received = await this.client.receiveDeleted(item.from, item.contentHash, item.packet, now, known);
       await this.host.saveGeneration(received.generation);
@@ -233,14 +248,30 @@ export class MessagingDriver {
 
   /** Empties the queue of this device. Returns how many items it took. */
   async pump(): Promise<number> {
+    const pending = await this.host.load('deferred-retry');
+    if (pending) {
+      const [accountId, deviceId, ...sessions] = unframe(decodeBase64(pending));
+      if (!accountId || !deviceId || !sessions.length) throw new Error('Invalid deferred peer.');
+      await this.retry({accountId, deviceId}, sessions);
+      await this.host.save('deferred-retry', '');
+    }
     let taken = 0;
     for (;;) {
       const items = await this.api.queue();
       if (!items.length) break;
+      let deferred: ReceiveDeferred | undefined;
       for (const item of items) {
+        try {
+          await admit(this.host, item.from);
+        } catch (error) {
+          if (!(error instanceof ReceiveDeferred)) throw error;
+          deferred ??= error;
+          continue; // Other accounts in this page may still have room.
+        }
         await this.takeQueued(item);
         taken += 1;
       }
+      if (deferred) throw deferred;
     }
     for (const report of await this.api.acceptances()) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
     return taken;
