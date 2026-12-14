@@ -1,3 +1,4 @@
+import {equal} from '../core/bytes.js';
 import {encodeUtf8} from '../core/utf8.js';
 import {sha256} from '@noble/hashes/sha2.js';
 import {type Bytes, frame} from './wire.js';
@@ -17,6 +18,9 @@ const LABEL = encodeUtf8('EC-PQAI v1 root set');
 export function rootSetId(roots: readonly Bytes[]): Bytes {
   if (roots.length !== ROOT_KEYS || roots.some(root => root.length === 0)) {
     throw new TypeError(`A root set has ${ROOT_KEYS} public keys.`);
+  }
+  if (roots.some((root, index) => roots.slice(0, index).some(previous => equal(previous, root)))) {
+    throw new TypeError('Root public keys must be distinct.');
   }
   return sha256(frame([LABEL, ...roots])).subarray(0, 16);
 }

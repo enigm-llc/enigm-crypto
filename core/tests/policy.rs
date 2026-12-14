@@ -105,6 +105,12 @@ fn three_of_the_five_roots_must_sign() {
     signed.policy = sample(6).encode().unwrap();
     assert_eq!(policy::accept(&signed.encode().unwrap(), &keys, 5, NOW).err(), Some(Error::Rejected));
     // A client holds exactly five root keys, and a policy carries at most five signatures.
+    let valid = signed_by(&policy, &[0, 2, 4]);
+    let mut invalid = keys.clone();
+    invalid[3] = invalid[1].clone();
+    assert_eq!(policy::accept(&valid, &invalid, 5, NOW).err(), Some(Error::Input));
+    invalid[3].clear();
+    assert_eq!(policy::accept(&valid, &invalid, 5, NOW).err(), Some(Error::Input));
     assert_eq!(policy::accept(&signed_by(&policy, &[0, 2, 4]), &keys[..4], 5, NOW).err(), Some(Error::Input));
     let mut six = Signed::decode(&signed_by(&policy, &[0, 1, 2, 3, 4])).unwrap();
     six.signatures.push(six.signatures[0].clone());

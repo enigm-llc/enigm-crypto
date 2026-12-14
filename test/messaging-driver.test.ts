@@ -210,5 +210,6 @@ test('a root set is named by its five keys in order', () => {
   // A fixed vector, so that a service computing it on its own side agrees.
   assert.equal(Buffer.from(rootSetId([1, 2, 3, 4, 5].map(fill => new Uint8Array(32).fill(fill)))).toString('hex'), ROOT_SET_VECTOR);
   assert.throws(() => rootSetId(ROOTS.slice(0, 4)), TypeError);
+  assert.throws(() => rootSetId([...ROOTS.slice(0, 4), Uint8Array.from(ROOTS[0]!)]), /must be distinct/);
   assert.throws(() => rootSetId([...ROOTS.slice(0, 4), new Uint8Array()]), TypeError);
 });
