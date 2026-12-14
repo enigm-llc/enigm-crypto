@@ -246,8 +246,7 @@ export class MessagingDriver {
     await this.retry(item.from);
   }
 
-  /** Empties the queue of this device. Returns how many items it took. */
-  async pump(): Promise<number> {
+  private async resumeDeferredRetry(): Promise<void> {
     const pending = await this.host.load('deferred-retry');
     if (pending) {
       const [accountId, deviceId, ...sessions] = unframe(decodeBase64(pending));
@@ -255,6 +254,11 @@ export class MessagingDriver {
       await this.retry({accountId, deviceId}, sessions);
       await this.host.save('deferred-retry', '');
     }
+  }
+
+  /** Empties the queue of this device. Returns how many items it took. */
+  async pump(): Promise<number> {
+    await this.resumeDeferredRetry();
     let taken = 0;
     for (;;) {
       const items = await this.api.queue();

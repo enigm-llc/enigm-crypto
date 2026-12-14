@@ -3,7 +3,7 @@ const BASE64_ALPHABET =
 const alphabet = new Uint8Array(64);
 const indices = new Int16Array(256).fill(-1);
 for (let i = 0; i < 64; i++) {
-  alphabet[i] = BASE64_ALPHABET.charCodeAt(i);
+  alphabet[i] = BASE64_ALPHABET.codePointAt(i)!;
   indices[alphabet[i]!] = i;
 }
 const base64Index = (character: number): number => indices[character] ?? -1;
@@ -90,10 +90,10 @@ export const decodeBase64 = (value: string, maximumBytes?: number): Uint8Array =
 const decodeValidated = (value: string | Uint8Array, output: Uint8Array): void => {
   let j = 0;
   for (let i = 0; i < value.length; i += 4) {
-    const a = indices[typeof value === "string" ? value.charCodeAt(i) : value[i]!]!;
-    const b = indices[typeof value === "string" ? value.charCodeAt(i+1) : value[i+1]!]!;
-    const c = indices[typeof value === "string" ? value.charCodeAt(i+2) : value[i+2]!]!;
-    const d = indices[typeof value === "string" ? value.charCodeAt(i+3) : value[i+3]!]!;
+    const a = indices[typeof value === "string" ? value.codePointAt(i)! : value[i]!]!;
+    const b = indices[typeof value === "string" ? value.codePointAt(i+1)! : value[i+1]!]!;
+    const c = indices[typeof value === "string" ? value.codePointAt(i+2)! : value[i+2]!]!;
+    const d = indices[typeof value === "string" ? value.codePointAt(i+3)! : value[i+3]!]!;
     output[j++] = (a << 2) | (b >>> 4);
     if (c >= 0) output[j++] = (b << 4) | (c >>> 2);
     if (d >= 0) output[j++] = (c << 6) | d;
@@ -103,7 +103,8 @@ const decodeValidated = (value: string | Uint8Array, output: Uint8Array): void =
 const decodeAscii = (value: Uint8Array, maximum?: number): Uint8Array | undefined => {
   const n = value.length;
   if (n === 0 || n % 4 !== 0) return undefined;
-  const padding = value[n-1] !== 61 ? 0 : value[n-2] === 61 ? 2 : 1;
+  let padding = 0;
+  if (value[n - 1] === 61) padding = value[n - 2] === 61 ? 2 : 1;
   const end = n - padding;
   // Whitespace and non-ASCII require the legacy UTF-8 parser.
   for (let i = 0; i < end; i++) {

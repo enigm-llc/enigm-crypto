@@ -35,8 +35,10 @@ export async function admit(host: DriverHost, from: Peer): Promise<void> {
   const active = entries.filter(e => now - e.at < windowMs);
   const account = encodeBase64(from.accountId);
   const own = active.filter(e => e.account === account);
-  const full = own.length >= perAccount ? own : active.length >= perDevice ? active : undefined;
-  if (full) throw new ReceiveDeferred(full.reduce((first, e) => Math.min(first, e.at), Infinity) + windowMs);
+  if (own.length >= perAccount || active.length >= perDevice) {
+    const full = own.length >= perAccount ? own : active;
+    throw new ReceiveDeferred(full.reduce((first, e) => Math.min(first, e.at), Infinity) + windowMs);
+  }
   active.push({at: now, account});
   await host.save(STORAGE, JSON.stringify(active));
 }

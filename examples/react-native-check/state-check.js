@@ -11,7 +11,7 @@ async function refused(promise, what) {
   try {
     await promise;
   } catch (error) {
-    if (error && error.status === 'state') return;
+    if (error?.status === 'state') return;
     throw error;
   }
   throw new Error(`${what} was not refused`);
