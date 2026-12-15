@@ -1,3 +1,4 @@
+import {RetryJournal} from './retry-journal.js';
 import {admit, effectiveReceiveBudget, ReceiveDeferred, type ReceiveBudget, type ReceiveLimits} from './receive-budget.js';
 import {decodeBase64, encodeBase64} from "../core/base64.js";
 import {encodeUtf8} from '../core/utf8.js';
@@ -72,13 +73,14 @@ export function bindingChallenge(accountId: Bytes, deviceRowId: string, deviceId
  */
 export class MessagingDriver {
   private policy: Bytes | undefined;
+  private readonly journal: RetryJournal;
 
   constructor(
     private readonly client: MessagingClient,
     private readonly api: ServiceClient,
     private readonly self: Peer,
     private readonly host: DriverOptions,
-  ) {}
+  ) { this.journal = new RetryJournal(host); }
 
   private async held(name: string): Promise<number> {
     return Number((await this.host.load(name)) ?? '0');
@@ -196,11 +198,22 @@ export class MessagingDriver {
         if (error instanceof ReceiveDeferred) {
           // Resume at this session. Revisiting earlier blocked sessions could consume
           // every new window before later sessions get a turn.
-          const journal = frame([from.accountId, from.deviceId, ...sessions.slice(index)]);
-          await this.host.save('deferred-retry', encodeBase64(journal));
+          await this.journal.update(from, sessions.slice(index));
         }
         throw error;
       }
+    }
+  }
+
+  // Only a permanent rejection from the core can retire a stale session.
+  // Storage, callbacks and transport errors must propagate and preserve the journal.
+  private async retryCore<T>(run: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await run();
+    } catch (error) {
+      const status = statusOf(error);
+      if (status !== 'input' && status !== 'rejected') throw error;
+      return undefined;
     }
   }
 
@@ -209,14 +222,16 @@ export class MessagingDriver {
     // until neither brings anything.
     for (;;) {
       await admit(this.host, from, this.serviceLimits);
-      const retried = await this.client.retry(from, sid, this.host.now());
+      const retried = await this.retryCore(() => this.client.retry(from, sid, this.host.now()));
+      if (!retried) return;
       await this.host.saveGeneration((await this.client.state()).generation);
       for (const message of retried) {
         // The packet was acknowledged when it was kept; its capsule goes up now.
         if (message.capsule) await this.api.putCapsule(message.messageId, message.capsule);
         await this.open({conversationId: message.conversationId, messageId: message.messageId, from}, true);
       }
-      const processed = await this.client.retryDetached(from, sid, this.host.now());
+      const processed = await this.retryCore(() => this.client.retryDetached(from, sid, this.host.now()));
+      if (!processed) return;
       await this.host.saveGeneration((await this.client.state()).generation);
       for (const {notice, actions} of processed) {
         await this.host.onNotice?.(from, notice);
@@ -254,40 +269,52 @@ export class MessagingDriver {
     await this.retry(item.from);
   }
 
-  private async resumeDeferredRetry(): Promise<void> {
-    const pending = await this.host.load('deferred-retry');
-    if (pending) {
-      const [accountId, deviceId, ...sessions] = unframe(decodeBase64(pending));
-      if (!accountId || !deviceId || !sessions.length) throw new Error('Invalid deferred peer.');
-      await this.retry({accountId, deviceId}, sessions);
-      await this.host.save('deferred-retry', '');
-    }
+  private serviceLimits: ReceiveLimits | undefined;
+
+  private earlier(previous: ReceiveDeferred | undefined, error: unknown): ReceiveDeferred {
+    if (!(error instanceof ReceiveDeferred)) throw error;
+    return previous && previous.retryAt <= error.retryAt ? previous : error;
   }
 
-  private serviceLimits: ReceiveLimits | undefined;
+  private async resumeDeferredRetry(): Promise<ReceiveDeferred | undefined> {
+    let deferred: ReceiveDeferred | undefined;
+    for (const {peer, sessions} of await this.journal.load()) {
+      try {
+        await this.retry(peer, sessions);
+        await this.journal.update(peer, []);
+      } catch (error) {
+        deferred = this.earlier(deferred, error);
+      }
+    }
+    return deferred;
+  }
+
+  private async processPage(items: QueueItem[], deferred?: ReceiveDeferred): Promise<number> {
+    let taken = 0;
+    for (const item of items) {
+      if (!this.journal.canTake(item.from)) continue;
+      try {
+        await admit(this.host, item.from, this.serviceLimits);
+        await this.takeQueued(item);
+        taken += 1;
+      } catch (error) {
+        deferred = this.earlier(deferred, error);
+      }
+    }
+    if (deferred) throw deferred;
+    return taken;
+  }
 
   /** Empties the queue of this device. Returns how many items it took. */
   async pump(): Promise<number> {
     this.serviceLimits = this.host.useServiceReceiveLimits ? await this.api.receiveLimits() : undefined;
     effectiveReceiveBudget(this.host.receiveBudget, this.serviceLimits);
-    await this.resumeDeferredRetry();
+    const deferred = await this.resumeDeferredRetry();
     let taken = 0;
     for (;;) {
       const items = await this.api.queue();
+      taken += await this.processPage(items, deferred);
       if (!items.length) break;
-      let deferred: ReceiveDeferred | undefined;
-      for (const item of items) {
-        try {
-          await admit(this.host, item.from, this.serviceLimits);
-        } catch (error) {
-          if (!(error instanceof ReceiveDeferred)) throw error;
-          deferred ??= error;
-          continue; // Other accounts in this page may still have room.
-        }
-        await this.takeQueued(item);
-        taken += 1;
-      }
-      if (deferred) throw deferred;
     }
     for (const report of await this.api.acceptances()) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
     return taken;

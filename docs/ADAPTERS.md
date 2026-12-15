@@ -166,7 +166,9 @@ explicit, separately reviewed limit; wire bytes for supported files are unchange
 Set `maximumSendBytes` and `maximumReceiveBytes` independently. Each overrides
 `maximumPlaintextBytes` for its direction, falling back to 8 MiB when neither is
 provided. The configuration ceiling is 128 MiB. Test actual memory and native
-engine capacity before raising limits. An application can allow larger historical
+engine capacity before raising limits. Native v2 caps the file at 48 MiB because
+the inner base64 text must fit the 64 MiB AES-GCM input limit. Larger native
+transfers require the stream API and a compatible reader. An application can allow larger historical
 reads without changing its send policy. Enforce download limits before buffering.
 
 The optional v3 functions `encryptEnigmAttachmentStream(size, read, sink, randomSource, limits)`

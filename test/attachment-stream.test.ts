@@ -100,3 +100,18 @@ test('binary record matches an independent AES-256-GCM vector', async () => {
   assert.equal(target.result().toString('hex'),
     '030000000302020202020202020202020266b4aa4673501799d5aaa162c76ef3eb4b61e0');
 });
+
+test('native v2 checks expanded size before requesting a key or invoking the codec', async () => {
+  const {jsEngine, setEngineForTesting} = await import('../src/core/engine.ts');
+  setEngineForTesting({...jsEngine, backend: 'native'});
+  const bytes = 48 * 1024 * 1024;
+  const stop = () => { throw new Error('key requested'); };
+  const limits = {maximumSendBytes: 50 * 1024 * 1024};
+  try {
+    const data = new Uint8Array(bytes + 1);
+    assert.throws(() => encryptEnigmAttachment(data, stop, limits), /size limit/);
+    assert.throws(() => encryptEnigmAttachment(data.subarray(0, bytes), stop, limits), /key requested/);
+  } finally {
+    setEngineForTesting(undefined);
+  }
+});

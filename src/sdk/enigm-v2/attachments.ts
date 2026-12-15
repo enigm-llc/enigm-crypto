@@ -17,12 +17,17 @@ import {
 } from "../../protocols/payload.js";
 export type EnigmAttachment = { version: 2; nonce: string; ciphertext: string };
 const base64Length = (length: number): number => 4 * Math.ceil(length / 3);
+// The v2 plaintext is base64 when it reaches native AES-GCM. Both the
+// original ABI and the optional codec cap that intermediate at 64 MiB.
+const nativeEncodedLimit = 64 * 1024 * 1024;
+const bufferedLimit = (maximum: number): number =>
+  engine().backend === "native" ? Math.min(maximum, nativeEncodedLimit / 4 * 3) : maximum;
 const context = utf8("enigm-crypto-v2-attachment");
 // Bound the string before converting it in JSI. The native codec handles only
 // canonical ASCII. Preserve the strict parser, including legacy inner whitespace.
 const decodeAttachment = (value: string | Uint8Array, maximum: number): Uint8Array => {
   if (value.length <= base64Length(maximum)) {
-    const buffer = engine().attachmentCodec?.attachmentDecode(value, Math.min(maximum, 64 * 1024 * 1024 + 16));
+    const buffer = engine().attachmentCodec?.attachmentDecode(value, Math.min(maximum, nativeEncodedLimit + 16));
     if (buffer !== undefined) return new Uint8Array(buffer);
   }
   return typeof value === "string" ? decodeBase64(value, maximum) : decodeBase64Utf8(value, maximum);
@@ -37,7 +42,7 @@ export const encryptEnigmAttachment = (
   encrypted: EnigmAttachment;
   fileKey: string;
 } => {
-  const maximum = attachmentLimit(limits, "maximumSendBytes");
+  const maximum = bufferedLimit(attachmentLimit(limits, "maximumSendBytes"));
   if (plaintext.length > maximum) throw new Error("Attachment exceeds size limit.");
   const key = generateContentKey(randomSource);
   let encoded: Uint8Array | undefined;
@@ -72,7 +77,7 @@ export const decryptEnigmAttachment = (
   if (encrypted.version !== 2)
     throw new Error("Invalid EnigmV2 encrypted attachment.");
   if (typeof encrypted.ciphertext !== "string") throw new Error("Invalid attachment ciphertext.");
-  const maximum = attachmentLimit(limits, "maximumReceiveBytes");
+  const maximum = bufferedLimit(attachmentLimit(limits, "maximumReceiveBytes"));
   const key = decodeBase64(fileKey, 32);
   let encoded: Uint8Array | undefined;
   let plaintext: Uint8Array | undefined;

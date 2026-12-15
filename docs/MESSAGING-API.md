@@ -269,7 +269,9 @@ account. Override `receiveBudget` with positive integer `windowMs`, `perDevice`
 and `perAccount` based on measured rotation and reconnect traffic. Use one serialized driver and durable, device-scoped storage. Each
 delivery or retry round costs one unit. On `ReceiveDeferred`, schedule another
 pump at `retryAt` (milliseconds since epoch). A deferred delivery remains on
-the service. Apply independent admission at the service and to direct core
+the service. The driver journals deferred retries per peer and continues with
+other eligible peers on the same page. It leaves new work on the service when
+128 peers are pending. Apply independent admission at the service and to direct core
 calls outside the driver. Legacy account hints do not grant an exemption.
 
 ```ts

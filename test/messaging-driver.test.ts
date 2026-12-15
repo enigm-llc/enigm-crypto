@@ -279,3 +279,47 @@ test('a deferred retry resumes at the next session after restart without another
   assert.deepEqual(tried, [6, 7]);
   assert.equal(storage.get('deferred-retry'), '');
 });
+
+test('deferred retries allow other accounts through and survive together across restarts', async () => {
+  let now = 1000;
+  const storage = new Map<string, string>();
+  const host: DriverOptions = {
+    now: () => now, roots: ROOTS, saveGeneration: async () => {}, onMessage: async () => {},
+    receiveBudget: {perDevice: 6, perAccount: 1, windowMs: 100},
+    load: async name => storage.get(name), save: async (name, value) => { storage.set(name, value); },
+  };
+  const peer = (id: number) => ({accountId: bytes(id), deviceId: bytes(2).slice(0, 16)});
+  const ack: number[] = [], retried: number[] = [];
+  const queue = [1, 2].map(id => ({reference: id, from: peer(id), conversationId: bytes(3),
+    messageId: bytes(4), contentHash: bytes(5)}));
+  let available = 1;
+  const api = {
+    queue: async () => queue.slice(0, available).filter(i => !ack.includes(i.reference)),
+    acknowledge: async (ref: number) => { ack.push(ref); }, acceptances: async () => [], object: async () => bytes(7),
+  };
+  let fail = true;
+  const client = {
+    receive: async () => ({generation: 1, actions: []}), read: async () => ({}),
+    waitingSessions: async () => [bytes(6).slice(0, 8)], state: async () => ({generation: 2}),
+    retry: async (from: ReturnType<typeof peer>) => {
+      if (fail) throw new EcPqaiError('storage');
+      retried.push(from.accountId[0]!);
+      if (from.accountId[0] === 1) throw new EcPqaiError('rejected');
+      return [];
+    },
+    retryDetached: async () => [],
+  };
+  const restart = () => new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, peer(9), host);
+  await assert.rejects(restart().pump(), {retryAt: 1100});
+  available = 2;
+  now = 1010;
+  await assert.rejects(restart().pump(), {retryAt: 1100});
+  assert.deepEqual(ack, [1, 2]);
+  now = 1110;
+  await assert.rejects(restart().pump(), {status: 'storage'});
+  fail = false;
+  now = 1210;
+  assert.equal(await restart().pump(), 0);
+  assert.deepEqual(retried, [1, 2]);
+  assert.equal(storage.get('deferred-retry'), '');
+});
