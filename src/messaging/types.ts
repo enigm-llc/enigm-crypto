@@ -131,7 +131,7 @@ export interface Delivery {
   readonly messageId: Bytes;
   readonly contentHash: Bytes;
   readonly packet: Bytes;
-  /** Whether the user has a conversation with the sending account. */
+  /** Legacy wire hint. The core uses its local verification state for admission. */
   readonly knownAccount: boolean;
 }
 

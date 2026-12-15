@@ -160,3 +160,34 @@ Keys and nonces have fixed decoding bounds; ciphertext expansion is bounded, and
 base64 is decoded directly from UTF-8 bytes without whole-string replacement or canonical re-encoding.
 Hosts must bound downloaded files before reading or parsing them. Larger historical files require an
 explicit, separately reviewed limit; wire bytes for supported files are unchanged.
+
+### Directional limits and binary attachment streams
+
+Set `maximumSendBytes` and `maximumReceiveBytes` independently. Each overrides
+`maximumPlaintextBytes` for its direction, falling back to 8 MiB when neither is
+provided. The configuration ceiling is 128 MiB. Test actual memory and native
+engine capacity before raising limits. Native v2 caps the file at 48 MiB because
+the inner base64 text must fit the 64 MiB AES-GCM input limit. Larger native
+transfers require the stream API and a compatible reader. An application can allow larger historical
+reads without changing its send policy. Enforce download limits before buffering.
+
+The optional v3 functions `encryptEnigmAttachmentStream(size, read, sink, randomSource, limits)`
+and `decryptEnigmAttachmentStream(fileKey, read, sink, limits)` process binary records.
+Keep using the v2 functions for historical envelopes. Require explicit reader
+support before sending v3. Never retry a rejected v3 record as a legacy envelope.
+Use an OS-backed cryptographic random source. Deliver the returned base64 file key
+and format through an authenticated, confidential channel.
+
+The reader returns up to the requested number of bytes, or null at EOF. The sink
+writes to private temporary storage. Consume or copy each view before resolving
+`write`. Only `commit` makes a file visible, atomically. On failure `abort` must
+remove staging data. Clean up orphaned staging files after a crash. Neither
+reader nor sink should accumulate the entire file in memory.
+
+The wire starts with byte 3 and the big-endian uint32 plaintext size. Split into
+256 KiB records with one final short record if needed. An empty file has one
+authenticated empty record. Each record carries a 12-byte random nonce, ciphertext
+and 16-byte tag from the content cipher under the fresh file key. The context is
+the UTF-8 string `enigm-attachment-stream-v3` followed by the total plaintext size
+and zero-based record index as big-endian uint32 values. Bound transport bytes to
+`5 + size + 28 * max(1, ceil(size / 262144))`. The decoder requires exact EOF.

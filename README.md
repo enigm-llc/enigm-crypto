@@ -5,8 +5,8 @@ cryptography, with a portable messaging SDK. It runs through public ESM, CommonJ
 React Native entry points. It provides no built-in network transport, platform storage,
 UI, analytics or telemetry. Host-supplied adapters control persistence and network requests.
 
-**Status:** `1.0.1` is the next planned release and is not yet published to npm or approved for
-production. `1.0.0` exists only as a GitHub release, was never published to npm and is unsupported
+**Status:** `1.1.0` is the release candidate and is not yet published to npm or approved for
+production. `1.0.1` was released on GitHub. `1.0.0` exists only as a GitHub release, was never published to npm and is unsupported
 (see the [changelog](CHANGELOG.md)). The library has not completed an independent
 cryptographic audit and is not a FIPS 140-3 validated module. The message SDK encrypts content
 but exposes participant/routing metadata; it is **not a server-blind anonymous messaging
@@ -44,12 +44,16 @@ After the first approved npm release is available:
 npm install @enigm/crypto
 ```
 
-Before that release, install a reviewed release tarball after verifying its checksum and
+For GitHub releases, install the corresponding reviewed tarball after verifying its checksum and
 GitHub provenance against the intended repository and commit:
 
 ```sh
-npm install ./enigm-crypto-1.0.1.tgz
+npm install ./enigm-crypto-1.1.0.tgz
 ```
+
+When upgrading from 1.0.1, keep a durable device-scoped driver store and
+schedule another pump on `ReceiveDeferred`. See [receive limits](docs/MESSAGING-API.md)
+and [attachment compatibility](docs/ADAPTERS.md) before opting into new features.
 
 Node.js 22.12 or newer is supported. Browser and React Native runtimes must provide OS-backed
 entropy, including `crypto.getRandomValues` for curve scalar blinding even when an explicit

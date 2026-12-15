@@ -262,7 +262,17 @@ application does not have to: it keeps the policy and the checkpoint
 current, learns accounts from the log, sends (making the sessions that are
 missing), empties the queue, and does the upkeep. The application gives it
 time, its root keys, a place for the generation and two small values, and
-where events go.
+where events go. A 1.0.1 `DriverHost` works unchanged. New callers may use
+`DriverOptions` and omit the legacy `knows` hint. By default the rolling
+60-second window admits 12 units per device and at most 8 from one sending
+account. Override `receiveBudget` with positive integer `windowMs`, `perDevice`
+and `perAccount` based on measured rotation and reconnect traffic. Use one serialized driver and durable, device-scoped storage. Each
+delivery or retry round costs one unit. On `ReceiveDeferred`, schedule another
+pump at `retryAt` (milliseconds since epoch). A deferred delivery remains on
+the service. The driver journals deferred retries per peer and continues with
+other eligible peers on the same page. It leaves new work on the service when
+128 peers are pending. Apply independent admission at the service and to direct core
+calls outside the driver. Legacy account hints do not grant an exemption.
 
 ```ts
 import {MessagingDriver} from '@enigm/crypto/messaging';
@@ -273,7 +283,7 @@ const driver = new MessagingDriver(client, api, {accountId, deviceId}, {
   saveGeneration: generation => keychain.write('generation', generation),
   load: name => settings.get(name),
   save: (name, value) => settings.set(name, value),
-  knows: accountId => contacts.has(accountId),
+  receiveBudget: measuredDeviceLimits,
   onMessage: message => inbox.add(message),
   onListChange: (accountId, change) => chat.systemMessage(accountId, change),
   onAlert: reason => alerts.show(reason),
@@ -358,3 +368,15 @@ Tests of the TypeScript layer run the core as a separate process:
 cargo build --release --example bridge --manifest-path core/Cargo.toml
 npm test
 ```
+
+### Live receive limits
+
+Keep the application ceiling in `receiveBudget`. On a service supporting the
+authenticated `queue/limits` operation, set `useServiceReceiveLimits: true` and
+`windowMs: 60000`. One request before each serialized pump returns the per-device
+and per-account packet limits for one minute. The driver applies the smaller
+value in each dimension to its own work units, including retries. A reduction
+preserves charges already in the rolling window. A later increase never exceeds
+the application ceiling. A missing or invalid response stops the pump before
+queue work. Retry with backoff. Leave the option unset on older services.
+The service independently enforces its packet counts at insertion time.

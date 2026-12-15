@@ -3,8 +3,8 @@
 ## Release policy
 
 Releases are distributed under Apache-2.0 with bundled Noble MIT notices. `1.0.0` was tagged with a
-GitHub release only and is superseded; `1.0.1` is the next planned release and remains unreleased
-while validation is incomplete. A published tag is never moved or reused: fixes ship as a new version. The public npm
+GitHub release only and is superseded. `1.0.1` was released on GitHub on 2026-12-11.
+The candidate for the next tag is `1.1.0`. A published tag is never moved or reused: fixes ship as a new version. The public npm
 registry is `https://registry.npmjs.org`; final releases use the `latest` dist-tag. The workflows
 reject prerelease versions and versions below 1.0.0.
 
@@ -75,7 +75,7 @@ npm run release:check
 npm run pack:verify
 npm run --silent sbom > enigm-crypto.cdx.json
 npm pack --dry-run
-node scripts/verify-release.mjs --tag v1.0.1
+node scripts/verify-release.mjs --tag v1.1.0
 # Native engine and iOS bridge (macOS, Rust 1.99.0):
 npm run test:native
 npm run test:bridge
@@ -89,7 +89,7 @@ cargo +1.99.0 audit --file native/Cargo.lock
 consumer declarations, real offline npm installation and shipped examples. `release:check`
 checks manifest/lock identity, public file allowlist, documentation links/content and bundled
 licenses. Private names that must never ship are not stored in this repository: the
-`ENIGM_PRIVATE_MARKERS` repository secret (comma-separated) supplies them, and the release
+`ENIGM_PRIVATE_MARKERS` secret scoped exclusively to the tag-restricted `release` environment (comma-separated) supplies them, and the release
 workflow sets `ENIGM_REQUIRE_PRIVATE_MARKERS=1` so a missing secret fails the release instead of
 skipping the check; staging publishes only that verified, attested tarball. `pack:verify` performs two clean output rebuilds under the same locked toolchain and
 compares tarball SHA-256 values; it does not prove equivalence across arbitrary toolchains.

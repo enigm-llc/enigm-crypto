@@ -257,7 +257,10 @@ impl Signed {
 /// Accepts a policy: at least three of the client's five root keys have signed it, its serial is
 /// not lower than the one the client holds, and it is in force.
 pub fn accept(signed: &[u8], roots: &[Vec<u8>], held_serial: u32, now: u64) -> Result<Policy> {
-    if roots.len() != ROOT_KEYS {
+    if roots.len() != ROOT_KEYS
+        || roots.iter().any(|key| key.len() != root::PUBLIC_KEY)
+        || roots.iter().enumerate().any(|(index, key)| roots[..index].contains(key))
+    {
         return Err(Error::Input);
     }
     let signed = Signed::decode(signed)?;

@@ -1041,3 +1041,27 @@ test("C2SP checkpoints verify log signatures and timestamped witness cosignature
     false,
   );
 });
+
+test("supplemental secrets use one validated byte array in both envelope formats", () => {
+  const sender = generateIdentity();
+  const bob = generateIdentity();
+  const recipient = generateKemBundle(bob, future());
+  const common = {recipientIdentity: publicIdentity(bob), context: utf8("supplemental")};
+  const input = {...common, sender, recipient: publicKemBundle(recipient), plaintext: utf8("payload")};
+  const output = {...common, recipient, sender: publicIdentity(sender)};
+  const key = Buffer.alloc(32, 1);
+  let reads = 0;
+  const options = {...input, get supplementalSecret() { reads++; return key; }};
+  const envelope = seal(options);
+  const sealed = sealSender(options);
+  assert.equal(reads, 2);
+  assert.deepEqual(open({...output, envelope, supplementalSecret: key}), input.plaintext);
+  assert.deepEqual(openSealedSender({...output, envelope: sealed, supplementalSecret: key}).plaintext, input.plaintext);
+  for (const invalid of [null, false, 'x'.repeat(32), new Uint8Array(31), new Uint16Array(32)]) {
+    const supplementalSecret = invalid as unknown as Uint8Array;
+    assert.throws(() => seal({...input, supplementalSecret}), /Supplemental secret/u);
+    assert.throws(() => sealSender({...input, supplementalSecret}), /Supplemental secret/u);
+    assert.throws(() => open({...output, envelope, supplementalSecret}), /Supplemental secret/u);
+    assert.throws(() => openSealedSender({...output, envelope: sealed, supplementalSecret}), /Supplemental secret/u);
+  }
+});

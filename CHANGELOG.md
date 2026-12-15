@@ -1,6 +1,22 @@
 # Changelog
 
-## 1.0.1 — Unreleased
+## 1.1.0 — Release candidate
+
+- Keep the 1.0.1 driver host contract. Without explicit configuration a durable
+  rolling minute permits 12 receive work units per device and 8 per sending
+  account. Handle `ReceiveDeferred` by scheduling a later pump at `retryAt`.
+  The optional service policy can tighten local limits. The core decides
+  admission from local verification even if the legacy host reports a known account.
+- Persist the pending generation before acknowledgment and resume interrupted
+  retry work. Reject duplicate roots and invalid supplemental secret inputs.
+- Keep existing v2 attachment reads and writes with an 8 MiB default. Add
+  independent send and receive limits, an optional native codec and opt-in
+  authenticated binary attachment streams. Confirm reader support and review
+  storage adapters before enabling the new format.
+- Improve native session lifetime handling and Apple worker stack usage.
+  Restrict the private package check to the protected release environment.
+
+## 1.0.1 — 2026-12-11 (GitHub release)
 
 Security release. `1.0.0` was tagged and attached to a GitHub release but never published to npm;
 its iOS JSI bridge accepted non-finite view bounds and it is not supported.

@@ -859,8 +859,36 @@ impl Client {
         Ok(self.device.record(IGNORED, &name)?.and_then(|record| record[..].try_into().ok().map(u64::from_be_bytes)).is_some_and(|until| now < until))
     }
 
+    // The envelope has not been authenticated yet. Reserve a separate bounded
+    // window for enrolled sibling devices, never an exemption based on a claimed id.
+    fn charge_setup(&mut self, from: &Peer, now: u64) -> Result<()> {
+        let own = from.account_id == self.device.account_id();
+        if !own && self.is_verified(&from.account_id)? {
+            return Ok(());
+        }
+        let sibling = own && &from.device_id != self.device.device_id()
+            && self.listed(&from.account_id)?.is_some_and(|listed| {
+                listed.proved == Some(listed.list.seq)
+                    && listed.list.member(self.device.device_id()).is_some()
+                    && listed.list.member(&from.device_id).is_some()
+            });
+        // Keep the existing storage key for unverified senders across upgrades.
+        let scope: &[u8] = if sibling { b"siblings" } else { b"" };
+        let record = self.device.record(UNKNOWN_SETUPS, scope)?;
+        let mut times: Vec<u64> = record.map(|record| record.chunks_exact(8).filter_map(|chunk| chunk.try_into().ok().map(u64::from_be_bytes)).collect()).unwrap_or_default();
+        times.retain(|time| now.saturating_sub(*time) < HOUR);
+        if times.len() >= UNKNOWN_SETUPS_PER_HOUR {
+            return Err(Error::Waiting);
+        }
+        times.push(now);
+        let mut batch = Batch::new();
+        batch.put(UNKNOWN_SETUPS, scope, &times.iter().flat_map(|time| time.to_be_bytes()).collect::<Vec<u8>>());
+        self.device.write(batch)?;
+        Ok(())
+    }
+
     /// Sections 7.3 and 12.5 for a setup carried by a packet.
-    fn accept_setup(&mut self, from: &Peer, (header, sealed): (&[u8], &[u8]), psk: &[u8], known_account: bool, now: u64, actions: &mut Vec<Action>) -> Result<[u8; 64]> {
+    fn accept_setup(&mut self, from: &Peer, (header, sealed): (&[u8], &[u8]), psk: &[u8], now: u64, actions: &mut Vec<Action>) -> Result<[u8; 64]> {
         let policy = self.policy()?.ok_or(Error::State)?;
         if !policy.may_read(SUITE) {
             return Err(Error::Rejected);
@@ -869,18 +897,8 @@ impl Client {
             return Err(Error::Rejected);
         }
         let decoded = setup::Header::decode(header)?;
-        if !known_account {
-            // A setup costs three decapsulations before its sender is known.
-            let record = self.device.record(UNKNOWN_SETUPS, b"")?;
-            let mut times: Vec<u64> = record.map(|record| record.chunks_exact(8).filter_map(|chunk| chunk.try_into().ok().map(u64::from_be_bytes)).collect()).unwrap_or_default();
-            times.retain(|time| now.saturating_sub(*time) < HOUR);
-            if times.len() >= UNKNOWN_SETUPS_PER_HOUR {
-                return Err(Error::Waiting);
-            }
-            times.push(now);
-            let mut batch = Batch::new();
-            batch.put(UNKNOWN_SETUPS, b"", &times.iter().flat_map(|time| time.to_be_bytes()).collect::<Vec<u8>>());
-            self.device.write(batch)?;
+        if psk.is_empty() {
+            self.charge_setup(from, now)?;
         }
         let keys = self.own_keys()?;
         let (setup_key, setup_private_key) = keys.setup_key(&decoded.setup_key_id).ok_or(Error::Rejected)?;
@@ -934,7 +952,7 @@ impl Client {
         if psk.is_empty() {
             return Err(Error::Input);
         }
-        let transcript = self.accept_setup(from, (header, sealed), psk, true, now, &mut Vec::new())?;
+        let transcript = self.accept_setup(from, (header, sealed), psk, now, &mut Vec::new())?;
         // Only a session made with the secret of a link code may carry a whole history key.
         let mut batch = Batch::new();
         batch.put(LINKED, &Self::name(from), &parsed.sid);
@@ -942,16 +960,15 @@ impl Client {
         Ok(transcript)
     }
 
-    /// Processes the packet of a message. `known_account` says whether the user has a
-    /// conversation with the sending account, which the application knows.
-    pub fn receive(&mut self, delivery: &Delivery, known_account: bool, now: u64) -> Result<Inbound> {
+    /// The legacy account hint is retained for wire compatibility only.
+    pub fn receive(&mut self, delivery: &Delivery, _known_account: bool, now: u64) -> Result<Inbound> {
         let mut actions = Vec::new();
         let parsed = Packet::decode(delivery.packet)?;
         self.listens_to(delivery.from, now)?;
         // The setup travels with every packet until the service has accepted one; it is
         // processed once.
         if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(delivery.from, &parsed.sid).unwrap_or(false)) {
-            match self.accept_setup(delivery.from, (header, sealed), b"", known_account, now, &mut actions) {
+            match self.accept_setup(delivery.from, (header, sealed), b"", now, &mut actions) {
                 Ok(_) => {}
                 // A setup seen before is refused and the packet may still be new; one that
                 // failed its signature has made the device ignored.
@@ -995,12 +1012,12 @@ impl Client {
         }
     }
 
-    fn process_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], known_account: bool, now: u64) -> Result<(u64, Vec<Action>)> {
+    fn process_deleted(&mut self, from: &Peer, content_hash: &[u8; 64], packet: &[u8], _known_account: bool, now: u64) -> Result<(u64, Vec<Action>)> {
         let mut actions = Vec::new();
         let parsed = Packet::decode(packet)?;
         self.listens_to(from, now)?;
         if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(from, &parsed.sid).unwrap_or(false)) {
-            match self.accept_setup(from, (header, sealed), b"", known_account, now, &mut actions) {
+            match self.accept_setup(from, (header, sealed), b"", now, &mut actions) {
                 Ok(_) => {}
                 Err(Error::Rejected) => self.listens_to(from, now)?,
                 Err(error) => return Err(error),
@@ -1017,8 +1034,7 @@ impl Client {
         self.device.waiting_sessions(from, now)
     }
 
-    /// Packets may be waiting for their setup to be checked. Whether the account was known is
-    /// not kept with them, so the setup counts as one from an unknown account.
+    /// Packets may be waiting for their setup to be checked. Recheck verification on retry.
     fn retry_setup(&mut self, from: &Peer, sid: &[u8], now: u64) -> Result<()> {
         self.listens_to(from, now)?;
         if self.device.has_receiver(from, sid)? {
@@ -1026,7 +1042,7 @@ impl Client {
         }
         for packet in self.device.waiting_setups(from, sid)? {
             let Some((header, sealed)) = Packet::decode(&packet)?.setup else { continue };
-            match self.accept_setup(from, (header, sealed), b"", false, now, &mut Vec::new()) {
+            match self.accept_setup(from, (header, sealed), b"", now, &mut Vec::new()) {
                 Ok(_) | Err(Error::Waiting) => break,
                 Err(Error::Rejected) => {}
                 Err(error) => return Err(error),
@@ -1116,7 +1132,7 @@ impl Client {
         let parsed = Packet::decode(packet)?;
         self.listens_to(from, now)?;
         if let Some((header, sealed)) = parsed.setup.filter(|_| !self.device.has_receiver(from, &parsed.sid).unwrap_or(false)) {
-            match self.accept_setup(from, (header, sealed), b"", true, now, &mut actions) {
+            match self.accept_setup(from, (header, sealed), b"", now, &mut actions) {
                 Ok(_) => {}
                 Err(Error::Rejected) => self.listens_to(from, now)?,
                 Err(error) => return Err(error),

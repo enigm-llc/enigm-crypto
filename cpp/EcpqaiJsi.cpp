@@ -242,9 +242,14 @@ void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> callInvoker) 
     const double operationNumber = args[1].getNumber();
     if (!isIndex(operationNumber) || operationNumber > 65535) throw jsi::JSError(rt, "ECPQAI_INPUT");
     const uint16_t operation = static_cast<uint16_t>(operationNumber);
-    ecpqai_session *session = state->sessions.find(args[0].getNumber());
-    if (session == nullptr) throw jsi::JSError(rt, "ECPQAI_INPUT");
+    const double sessionId = args[0].getNumber();
     auto input = std::make_shared<std::vector<uint8_t>>(copyBytes(rt, args[2]));
+    // Copying a view can invoke JavaScript. Resolve the session only after that work.
+    ecpqai_session *session = state->sessions.find(sessionId);
+    if (session == nullptr) {
+      wipe(*input);
+      throw jsi::JSError(rt, "ECPQAI_INPUT");
+    }
     const double id = state->callbacks.add(args[3].getObject(rt).getFunction(rt), args[4].getObject(rt).getFunction(rt));
     // The state is held weakly by work in flight, so that it is released with the runtime.
     std::weak_ptr<State> weak = state;

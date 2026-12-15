@@ -1,3 +1,5 @@
+import {RetryJournal} from './retry-journal.js';
+import {admit, effectiveReceiveBudget, ReceiveDeferred, type ReceiveBudget, type ReceiveLimits} from './receive-budget.js';
 import {decodeBase64, encodeBase64} from "../core/base64.js";
 import {encodeUtf8} from '../core/utf8.js';
 import {EcPqaiError} from './bridge.js';
@@ -8,7 +10,7 @@ import type {Action, Content, ListChange, Notice, Peer} from './types.js';
 import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 
 /** What the application gives the driver: time, a little storage, its root keys, and where events go. */
-export interface DriverHost {
+export interface DriverOptions {
   now(): number;
   /** The five root public keys compiled into the application, in order. */
   readonly roots: readonly Bytes[];
@@ -20,8 +22,12 @@ export interface DriverHost {
   /** Durable per-device driver state, including an unfinished removal and its encrypted history packets. */
   load(name: string): Promise<string | undefined>;
   save(name: string, value: string): Promise<void>;
-  /** Whether the user has a conversation with this account. A setup from an unknown account is rate limited by the core. */
-  knows(accountId: Bytes): Promise<boolean>;
+  /** Measured limits shared by all queue routes and retries on this device. */
+  readonly receiveBudget?: ReceiveBudget;
+  /** Fetch service ceilings before each pump. Requires a local 60-second window. */
+  readonly useServiceReceiveLimits?: boolean;
+  /** @deprecated Account verification is determined by the core. */
+  knows?(accountId: Bytes): Promise<boolean>;
   /** A message arrived and was opened. */
   onMessage(message: {conversationId: Bytes; messageId: Bytes; from: Peer; content: Content; late: boolean}): Promise<void>;
   /** A message was deleted by its sender before it reached this device. */
@@ -34,6 +40,12 @@ export interface DriverHost {
   onAlert?(reason: Bytes): Promise<void>;
   /** The account was emptied from another device or from the console: drop what this device shows. */
   onEmptied?(): Promise<void>;
+}
+
+// Preserve the callable method on the public 1.0.1 type. New hosts may omit it.
+export interface DriverHost extends DriverOptions {
+  /** @deprecated The core verifies accounts independently of this hint. */
+  knows(accountId: Bytes): Promise<boolean>;
 }
 
 const hex = (bytes: Bytes): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -61,13 +73,14 @@ export function bindingChallenge(accountId: Bytes, deviceRowId: string, deviceId
  */
 export class MessagingDriver {
   private policy: Bytes | undefined;
+  private readonly journal: RetryJournal;
 
   constructor(
     private readonly client: MessagingClient,
     private readonly api: ServiceClient,
     private readonly self: Peer,
-    private readonly host: DriverHost,
-  ) {}
+    private readonly host: DriverOptions,
+  ) { this.journal = new RetryJournal(host); }
 
   private async held(name: string): Promise<number> {
     return Number((await this.host.load(name)) ?? '0');
@@ -176,9 +189,31 @@ export class MessagingDriver {
   }
 
   /** Tries the packets the core keeps for a peer: it knows them across restarts, this driver does not. */
-  private async retry(from: Peer): Promise<void> {
-    for (const sid of await this.client.waitingSessions(from, this.host.now())) {
-      await this.retrySession(from, sid);
+  private async retry(from: Peer, remaining?: readonly Bytes[]): Promise<void> {
+    const sessions = remaining ?? await this.client.waitingSessions(from, this.host.now());
+    for (const [index, sid] of sessions.entries()) {
+      try {
+        await this.retrySession(from, sid);
+      } catch (error) {
+        if (error instanceof ReceiveDeferred) {
+          // Resume at this session. Revisiting earlier blocked sessions could consume
+          // every new window before later sessions get a turn.
+          await this.journal.update(from, sessions.slice(index));
+        }
+        throw error;
+      }
+    }
+  }
+
+  // Only a permanent rejection from the core can retire a stale session.
+  // Storage, callbacks and transport errors must propagate and preserve the journal.
+  private async retryCore<T>(run: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await run();
+    } catch (error) {
+      const status = statusOf(error);
+      if (status !== 'input' && status !== 'rejected') throw error;
+      return undefined;
     }
   }
 
@@ -186,14 +221,17 @@ export class MessagingDriver {
     // A detached packet may carry the step later messages wait for, and the reverse: go on
     // until neither brings anything.
     for (;;) {
-      const retried = await this.client.retry(from, sid, this.host.now());
+      await admit(this.host, from, this.serviceLimits);
+      const retried = await this.retryCore(() => this.client.retry(from, sid, this.host.now()));
+      if (!retried) return;
       await this.host.saveGeneration((await this.client.state()).generation);
       for (const message of retried) {
         // The packet was acknowledged when it was kept; its capsule goes up now.
         if (message.capsule) await this.api.putCapsule(message.messageId, message.capsule);
         await this.open({conversationId: message.conversationId, messageId: message.messageId, from}, true);
       }
-      const processed = await this.client.retryDetached(from, sid, this.host.now());
+      const processed = await this.retryCore(() => this.client.retryDetached(from, sid, this.host.now()));
+      if (!processed) return;
       await this.host.saveGeneration((await this.client.state()).generation);
       for (const {notice, actions} of processed) {
         await this.host.onNotice?.(from, notice);
@@ -214,7 +252,7 @@ export class MessagingDriver {
       return;
     }
     const message = {conversationId: item.conversationId, messageId: item.messageId, from: item.from};
-    const known = await this.host.knows(item.from.accountId);
+    const known = false; // Never grant an exemption through the legacy wire hint.
     if (item.deleted) {
       const received = await this.client.receiveDeleted(item.from, item.contentHash, item.packet, now, known);
       await this.host.saveGeneration(received.generation);
@@ -231,16 +269,52 @@ export class MessagingDriver {
     await this.retry(item.from);
   }
 
+  private serviceLimits: ReceiveLimits | undefined;
+
+  private earlier(previous: ReceiveDeferred | undefined, error: unknown): ReceiveDeferred {
+    if (!(error instanceof ReceiveDeferred)) throw error;
+    return previous && previous.retryAt <= error.retryAt ? previous : error;
+  }
+
+  private async resumeDeferredRetry(): Promise<ReceiveDeferred | undefined> {
+    let deferred: ReceiveDeferred | undefined;
+    for (const {peer, sessions} of await this.journal.load()) {
+      try {
+        await this.retry(peer, sessions);
+        await this.journal.update(peer, []);
+      } catch (error) {
+        deferred = this.earlier(deferred, error);
+      }
+    }
+    return deferred;
+  }
+
+  private async processPage(items: QueueItem[], deferred?: ReceiveDeferred): Promise<number> {
+    let taken = 0;
+    for (const item of items) {
+      if (!this.journal.canTake(item.from)) continue;
+      try {
+        await admit(this.host, item.from, this.serviceLimits);
+        await this.takeQueued(item);
+        taken += 1;
+      } catch (error) {
+        deferred = this.earlier(deferred, error);
+      }
+    }
+    if (deferred) throw deferred;
+    return taken;
+  }
+
   /** Empties the queue of this device. Returns how many items it took. */
   async pump(): Promise<number> {
+    this.serviceLimits = this.host.useServiceReceiveLimits ? await this.api.receiveLimits() : undefined;
+    effectiveReceiveBudget(this.host.receiveBudget, this.serviceLimits);
+    const deferred = await this.resumeDeferredRetry();
     let taken = 0;
     for (;;) {
       const items = await this.api.queue();
+      taken += await this.processPage(items, deferred);
       if (!items.length) break;
-      for (const item of items) {
-        await this.takeQueued(item);
-        taken += 1;
-      }
     }
     for (const report of await this.api.acceptances()) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
     return taken;
@@ -252,7 +326,8 @@ export class MessagingDriver {
     } catch (error) {
       const status = statusOf(error);
       if (status === 'waiting') {
-        // The core kept the packet; it opens after later packets of that sender, or once the sender is known.
+        // Persist the store generation before the service drops its copy of the packet.
+        await this.host.saveGeneration((await this.client.state()).generation);
         await this.api.acknowledge(item.reference);
         // A deleted message is gone whatever its packet waits for: the host hears of it now.
         if (item.deleted && item.conversationId && item.messageId) {

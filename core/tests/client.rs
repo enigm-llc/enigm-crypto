@@ -528,6 +528,28 @@ fn keys_are_renewed_and_sessions_step() {
     assert!(maintenance.receive_key.is_some() && maintenance.setup_key.is_some());
 }
 
+// An already full unknown-sender window must not stall a second device of the same account.
+fn receive_from_enrolled_tablet(directory: &Directory, bob: &mut User) {
+    let store = Store::open(&directory.0.join("tablet.db"), &STORAGE_KEY, 0, random(5000)).unwrap();
+    let (mut tablet, identity, _) = Client::join(store, &bob.account_id, random(5001), NOW).unwrap();
+    let added = bob.client.add_device(tablet.peer().device_id, &identity, NOW).unwrap();
+    bob.entries.push((added.encoded, added.signature));
+    tablet.accept_policy(&authority().policy, &authority().roots, NOW).unwrap();
+    tablet.accept_list(&bob.account_id, &bob.entries, None).unwrap();
+    tablet.accept_keys(&bob.peer(), Some((&bob.setup_key.encoded, &bob.setup_key.signature)), Some((&bob.receive_key.encoded, &bob.receive_key.signature)), NOW).unwrap();
+    for attempt in 0..=20 {
+        tablet.prepare_session(&bob.peer(), b"", NOW).unwrap();
+        let sent = tablet.send(&CONVERSATION, std::slice::from_ref(&bob.account_id), message::KEPT, &text(b"sync"), NOW).unwrap();
+        let delivery = Delivery { from: &tablet.peer(), conversation_id: &CONVERSATION, message_id: &message_id(&sent.object.bytes), content_hash: &sent.object.content_hash, packet: &sent.packets[0].1 };
+        let result = bob.client.receive(&delivery, false, NOW).map(|_| ());
+        if attempt < 20 {
+            result.unwrap();
+        } else {
+            assert_eq!(result, Err(Error::Waiting));
+        }
+    }
+}
+
 #[test]
 fn setups_from_unknown_accounts_are_limited() {
     let directory = Directory::new("unknown");
@@ -545,6 +567,15 @@ fn setups_from_unknown_accounts_are_limited() {
         let delivery = Delivery { from: &stranger.peer(), conversation_id: &CONVERSATION, message_id: &message_id(&sent.object.bytes), content_hash: &sent.object.content_hash, packet: &sent.packets[0].1 };
         results.push(bob.client.receive(&delivery, false, NOW).map(|_| ()));
         if tag == 121 {
+            // Neither an application hint nor another delivery route grants an exemption.
+            assert!(matches!(bob.client.receive(&delivery, true, NOW), Err(Error::Waiting)));
+            assert!(matches!(bob.client.receive_detached(delivery.from, delivery.packet, NOW), Err(Error::Waiting)));
+            assert!(matches!(bob.client.receive_deleted(delivery.from, delivery.content_hash, delivery.packet, true, NOW), Err(Error::Waiting)));
+            // A claimed account id alone cannot use the capacity for enrolled devices.
+            let unlisted = Peer { account_id: bob.account_id.clone(), device_id: [0x77; 16] };
+            assert!(matches!(bob.client.receive_detached(&unlisted, delivery.packet, NOW), Err(Error::Waiting)));
+            receive_from_enrolled_tablet(&directory, &mut bob);
+            assert!(matches!(bob.client.receive(&delivery, true, NOW), Err(Error::Waiting)));
             // An hour later there is room again.
             assert!(bob.client.receive(&delivery, false, NOW + 61 * 60 * 1000).is_ok());
         }

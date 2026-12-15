@@ -33,8 +33,6 @@ jobs:
       - run: npm run test:package
       - name: Public package checks
         run: npm run release:check
-        env:
-          ENIGM_PRIVATE_MARKERS: ${{ secrets.ENIGM_PRIVATE_MARKERS }}
       - run: npm run pack:verify
       - run: npm run --silent sbom > enigm-crypto.cdx.json
       - run: npm pack --dry-run

@@ -1,3 +1,4 @@
+export * from "./enigm-v2/attachment-stream.js";
 export * from "./enigm-v2/attachments.js";
 export * from "./enigm-v2/session-state.js";
 export type { SecureStateStore } from "../adapters/storage.js";

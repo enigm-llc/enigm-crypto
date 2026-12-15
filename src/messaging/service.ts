@@ -122,6 +122,13 @@ export class ServiceClient {
     await this.call('detached/put', [packetsField(packets)]);
   }
 
+  /** Authenticated, per-minute packet limits. Older services do not expose this operation. */
+  async receiveLimits(): Promise<import('./receive-budget.js').ReceiveLimits> {
+    const parts = await this.call('queue/limits');
+    if (parts.length !== 2) throw new Error('Invalid receive limits response.');
+    return {perDevice: toNumber(at(parts, 0)), perAccount: toNumber(at(parts, 1))};
+  }
+
   async queue(after = 0, limit = 200): Promise<QueueItem[]> {
     const parts = await this.call('queue/get', [number(after), number(limit)]);
     return unframe(at(parts, 0)).map(item => {

@@ -22,6 +22,7 @@ export type CryptoBackend = 'native' | 'js';
  * `KEY_MISMATCH` if the seed does not derive it.
  */
 export interface PrimitiveEngine {
+  readonly attachmentCodec?: AttachmentCodec;
   readonly backend: CryptoBackend;
   mlDsa65PublicKey(seed: Uint8Array): Uint8Array;
   mlDsa65Sign(
@@ -120,7 +121,28 @@ export const jsEngine: PrimitiveEngine = Object.freeze<PrimitiveEngine>({
  * arrays). The ABI version is checked so a stale binary is never used with this library.
  */
 const NATIVE_ABI_VERSION = 2;
-type NativeBinding = {
+type AttachmentCodec = {
+  attachmentEncode(data: Uint8Array, text: false): ArrayBuffer;
+  attachmentEncode(data: Uint8Array, text: true): string;
+  attachmentDecode(data: Uint8Array | string, limit: number): ArrayBuffer | undefined;
+};
+
+// Older ABI 2 installers have no codec. Only opt in after a known-answer check.
+const hasCodec = (binding: NativeBinding): binding is NativeBinding & AttachmentCodec => {
+  if (typeof binding.attachmentEncode !== 'function' || typeof binding.attachmentDecode !== 'function') return false;
+  try {
+    const input = Uint8Array.of(255, 255);
+    const bytes = new Uint8Array(binding.attachmentEncode(input, false));
+    const decoded = binding.attachmentDecode(bytes, 2);
+    return binding.attachmentEncode(input, true) === '//8=' && equal(bytes, Uint8Array.of(47, 47, 56, 61))
+      && decoded !== undefined && equal(new Uint8Array(decoded), input)
+      && binding.attachmentDecode('//9=', 2) === undefined && binding.attachmentDecode('//8=', 1) === undefined;
+  } catch {
+    return false;
+  }
+};
+
+type NativeBinding = Partial<AttachmentCodec> & {
   readonly abiVersion: typeof NATIVE_ABI_VERSION;
   mlDsa65PublicKey(seed: Uint8Array): ArrayBuffer;
   mlDsa65Sign(seed: Uint8Array, expectedPublicKey: Uint8Array, message: Uint8Array, context: Uint8Array, entropy: Uint8Array): ArrayBuffer;
@@ -169,6 +191,7 @@ const bytesOf = (buffer: ArrayBuffer): Uint8Array => new Uint8Array(buffer);
 const nativeEngine = (binding: NativeBinding): PrimitiveEngine =>
   Object.freeze<PrimitiveEngine>({
     backend: 'native' as const,
+    ...(hasCodec(binding) ? { attachmentCodec: binding } : {}),
     mlDsa65PublicKey: (seed) => nativeCall(() => bytesOf(binding.mlDsa65PublicKey(seed))),
     mlDsa65Sign: (seed, expectedPublicKey, message, context, entropy) =>
       nativeCall(() => bytesOf(binding.mlDsa65Sign(seed, expectedPublicKey, message, context, entropy))),

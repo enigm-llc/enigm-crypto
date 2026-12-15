@@ -11,7 +11,7 @@ async function refused(promise, what) {
   try {
     await promise;
   } catch (error) {
-    if (error && error.status === 'state') return;
+    if (error?.status === 'state') return;
     throw error;
   }
   throw new Error(`${what} was not refused`);
@@ -25,7 +25,7 @@ function driverFor(user, service, now) {
   };
   const host = {
     now: () => now, roots: service.roots, saveGeneration: async () => {},
-    load: async () => undefined, save: async () => {}, knows: async () => true, onMessage: async () => {},
+    load: async () => undefined, save: async () => {}, receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50}, onMessage: async () => {},
   };
   return new MessagingDriver(user.client, api, user.peer, host);
 }

@@ -12,8 +12,7 @@ const {MessagingClient, MessagingDriver, ServiceClient, nativeBridge, frame, unf
 
 const CONVERSATION = new Uint8Array(16).fill(0xc0);
 const ACCOUNTS = {first: new Uint8Array(16).fill(0xa1), second: new Uint8Array(16).fill(0xb2)};
-const utf8 = text => Uint8Array.from(unescape(encodeURIComponent(text)), c => c.charCodeAt(0));
-const fromUtf8 = bytes => decodeURIComponent(escape(String.fromCharCode(...bytes)));
+const {encodeUtf8: utf8, decodeUtf8: fromUtf8} = require('@enigm/crypto/core');
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -61,7 +60,7 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
   await api.publishKey('receive', created.receiveKey);
   await request('POST', `${url}/dev/conversation`, frame([CONVERSATION, ACCOUNTS.first, ACCOUNTS.second]));
 
-  const heard = [];
+  let lastMessage;
   const kept = new Map();
   const driver = new MessagingDriver(client, api, {accountId, deviceId: created.deviceId}, {
     now: () => Date.now(),
@@ -71,8 +70,8 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
     saveGeneration: async () => {},
     load: async name => kept.get(name),
     save: async (name, value) => { kept.set(name, value); },
-    knows: async () => true,
-    onMessage: async message => { heard.push(fromUtf8(message.content.body)); },
+    receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50},
+    onMessage: async message => { lastMessage = fromUtf8(message.content.body); },
   });
 
   report('waiting for the other phone');
@@ -82,7 +81,7 @@ export async function serviceCheck({role, url, directory, platform}, report = ()
     return driver.learn(other);
   });
 
-  const receive = () => until('a message', async () => ((await driver.pump()) && heard.length ? heard[heard.length - 1] : undefined));
+  const receive = () => until('a message', async () => ((await driver.pump()) ? lastMessage : undefined));
   let result;
   if (role === 'first') {
     report('sending');

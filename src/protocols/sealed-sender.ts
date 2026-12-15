@@ -1,7 +1,7 @@
 import { gcm, hkdf, sha256, sha512, x25519 } from '../core/primitives.js';
 import { randomBytes } from '@noble/post-quantum/utils.js';
 
-import { assertLength, clone, equal, frame, u64, utf8, wipe } from '../core/bytes.js';
+import { assertLength, checkSupplementalSecret, clone, equal, frame, u64, utf8, wipe } from '../core/bytes.js';
 import { engine } from '../core/engine.js';
 import { signHybrid, validatePrivateIdentity, validatePublicIdentity, verifyHybrid } from '../primitives/identity.js';
 import { validatePrivateKemBundle, verifyKemBundle } from '../primitives/kem.js';
@@ -230,9 +230,7 @@ export const sealSender = (options: SealSenderOptions): SealedSenderEnvelope => 
   if (!verifyKemBundle(options.recipientIdentity, options.recipient, now)) {
     throw new Error('Recipient KEM bundle signature is invalid.');
   }
-  if (options.supplementalSecret && options.supplementalSecret.length < 32) {
-    throw new Error('Supplemental secret must contain at least 32 bytes.');
-  }
+  const supplementalSecret = checkSupplementalSecret(options.supplementalSecret);
 
   const randomSource = options.randomSource ?? randomBytes;
   const ephemeral = x25519.keygen(randomSource(32));
@@ -253,7 +251,7 @@ export const sealSender = (options: SealSenderOptions): SealedSenderEnvelope => 
     ephemeralX25519PublicKey: ephemeral.publicKey,
     nonce,
     createdAt: now,
-    supplementalSecretUsed: options.supplementalSecret !== undefined,
+    supplementalSecretUsed: supplementalSecret !== undefined,
   };
   const associatedData = outerAssociatedData(header, options.context);
   const publicSender: PublicIdentity = {
@@ -269,7 +267,7 @@ export const sealSender = (options: SealSenderOptions): SealedSenderEnvelope => 
     randomSource,
   );
   const inner = encodeInner(publicSender, options.plaintext, signature);
-  const key = deriveKey(encapsulated.sharedSecret, classicalSecret, associatedData, options.supplementalSecret);
+  const key = deriveKey(encapsulated.sharedSecret, classicalSecret, associatedData, supplementalSecret);
   try {
     return {
       version: PROTOCOL_VERSION,
@@ -302,7 +300,8 @@ export const openSealedSender = (options: OpenSealedSenderOptions): OpenedSealed
   if (!verifyKemBundle(options.recipientIdentity, options.recipient, envelope.createdAt)) {
     throw new Error('Recipient KEM bundle signature is invalid.');
   }
-  if (envelope.supplementalSecretUsed !== (options.supplementalSecret !== undefined)) {
+  const supplementalSecret = checkSupplementalSecret(options.supplementalSecret);
+  if (envelope.supplementalSecretUsed !== (supplementalSecret !== undefined)) {
     throw new Error('Sealed sender supplemental protection mismatch.');
   }
   const associatedData = outerAssociatedData(envelope, options.context);
@@ -315,7 +314,7 @@ export const openSealedSender = (options: OpenSealedSenderOptions): OpenedSealed
     options.recipient.x25519SecretKey,
     envelope.ephemeralX25519PublicKey,
   );
-  const key = deriveKey(mlKemSecret, classicalSecret, associatedData, options.supplementalSecret);
+  const key = deriveKey(mlKemSecret, classicalSecret, associatedData, supplementalSecret);
   let inner: Uint8Array | undefined;
   try {
     inner = gcm(key, envelope.nonce, associatedData).decrypt(envelope.ciphertext);

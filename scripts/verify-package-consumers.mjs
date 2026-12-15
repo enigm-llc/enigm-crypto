@@ -48,8 +48,19 @@ try {
   execFileSync(process.execPath,['--input-type=module','-e',`delete globalThis.TextEncoder;delete globalThis.TextDecoder;delete globalThis.Buffer;const api=await import('@enigm/crypto/${name}');if(!Object.keys(api).length)throw Error('Empty module');if(globalThis.TextEncoder||globalThis.TextDecoder)throw Error('Global mutation');`],{cwd:temporary,stdio:'pipe'});
  }
  await writeFile(join(temporary,'consumer.mts'),"import { generateIdentity, createEnigmMessageClient } from '@enigm/crypto';\nimport { utf8 } from '@enigm/crypto/core';\nimport { encryptEnigmAttachment } from '@enigm/crypto/sdk';\nvoid generateIdentity;void createEnigmMessageClient;void encryptEnigmAttachment;utf8('hello');\n");
+ // Keep the previous host contract compilable, including direct calls to knows().
+ await writeFile(join(temporary,'legacy.mts'), `
+ import {MessagingDriver, type DriverHost, type MessagingClient, type ServiceClient, type Peer} from '@enigm/crypto/messaging';
+ declare const client: MessagingClient, service: ServiceClient, peer: Peer;
+ const legacy: DriverHost = {
+   now: Date.now, roots: [], knows: async () => false, load: async () => undefined,
+   save: async () => {}, saveGeneration: async () => {}, onMessage: async () => {},
+ };
+ void legacy.knows(peer.accountId);
+ new MessagingDriver(client, service, peer, legacy);
+ `);
  await writeFile(join(temporary,'consumer.cts'),"import crypto = require('@enigm/crypto');\ncrypto.utf8('hello');\nvoid crypto.createEnigmMessageClient;\n");
- execFileSync(process.execPath,[resolve('node_modules/typescript/bin/tsc'),'--noEmit','--strict','--module','NodeNext','--moduleResolution','NodeNext','--target','ES2022',join(temporary,'consumer.mts'),join(temporary,'consumer.cts')],{cwd:temporary,stdio:'pipe'});
+ execFileSync(process.execPath,[resolve('node_modules/typescript/bin/tsc'),'--noEmit','--strict','--module','NodeNext','--moduleResolution','NodeNext','--target','ES2022',join(temporary,'legacy.mts'),join(temporary,'consumer.mts'),join(temporary,'consumer.cts')],{cwd:temporary,stdio:'pipe'});
  assert((await readdir(join(temporary,'node_modules'))).length===1);
  console.log('Packed consumers passed: ESM, CJS, React Native, modular imports and TypeScript; no host text globals; bundled imports execute without external dependency resolution.');
  const consumer = join(temporary, 'npm-installed');

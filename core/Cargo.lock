@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "enigm-crypto-native"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "aes-gcm",
  "curve25519-dalek",
