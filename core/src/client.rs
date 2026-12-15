@@ -859,6 +859,34 @@ impl Client {
         Ok(self.device.record(IGNORED, &name)?.and_then(|record| record[..].try_into().ok().map(u64::from_be_bytes)).is_some_and(|until| now < until))
     }
 
+    // The envelope has not been authenticated yet. Reserve a separate bounded
+    // window for enrolled sibling devices, never an exemption based on a claimed id.
+    fn charge_setup(&mut self, from: &Peer, now: u64) -> Result<()> {
+        let own = from.account_id == self.device.account_id();
+        if !own && self.is_verified(&from.account_id)? {
+            return Ok(());
+        }
+        let sibling = own && &from.device_id != self.device.device_id()
+            && self.listed(&from.account_id)?.is_some_and(|listed| {
+                listed.proved == Some(listed.list.seq)
+                    && listed.list.member(self.device.device_id()).is_some()
+                    && listed.list.member(&from.device_id).is_some()
+            });
+        // Keep the existing storage key for unverified senders across upgrades.
+        let scope: &[u8] = if sibling { b"siblings" } else { b"" };
+        let record = self.device.record(UNKNOWN_SETUPS, scope)?;
+        let mut times: Vec<u64> = record.map(|record| record.chunks_exact(8).filter_map(|chunk| chunk.try_into().ok().map(u64::from_be_bytes)).collect()).unwrap_or_default();
+        times.retain(|time| now.saturating_sub(*time) < HOUR);
+        if times.len() >= UNKNOWN_SETUPS_PER_HOUR {
+            return Err(Error::Waiting);
+        }
+        times.push(now);
+        let mut batch = Batch::new();
+        batch.put(UNKNOWN_SETUPS, scope, &times.iter().flat_map(|time| time.to_be_bytes()).collect::<Vec<u8>>());
+        self.device.write(batch)?;
+        Ok(())
+    }
+
     /// Sections 7.3 and 12.5 for a setup carried by a packet.
     fn accept_setup(&mut self, from: &Peer, (header, sealed): (&[u8], &[u8]), psk: &[u8], now: u64, actions: &mut Vec<Action>) -> Result<[u8; 64]> {
         let policy = self.policy()?.ok_or(Error::State)?;
@@ -869,20 +897,8 @@ impl Client {
             return Err(Error::Rejected);
         }
         let decoded = setup::Header::decode(header)?;
-        // Only linking with a code or a locally verified, current identity is exempt.
-        // All ordinary routes and retries share the same durable budget.
-        if psk.is_empty() && !self.is_verified(&from.account_id)? {
-            // A setup costs three decapsulations before its sender is known.
-            let record = self.device.record(UNKNOWN_SETUPS, b"")?;
-            let mut times: Vec<u64> = record.map(|record| record.chunks_exact(8).filter_map(|chunk| chunk.try_into().ok().map(u64::from_be_bytes)).collect()).unwrap_or_default();
-            times.retain(|time| now.saturating_sub(*time) < HOUR);
-            if times.len() >= UNKNOWN_SETUPS_PER_HOUR {
-                return Err(Error::Waiting);
-            }
-            times.push(now);
-            let mut batch = Batch::new();
-            batch.put(UNKNOWN_SETUPS, b"", &times.iter().flat_map(|time| time.to_be_bytes()).collect::<Vec<u8>>());
-            self.device.write(batch)?;
+        if psk.is_empty() {
+            self.charge_setup(from, now)?;
         }
         let keys = self.own_keys()?;
         let (setup_key, setup_private_key) = keys.setup_key(&decoded.setup_key_id).ok_or(Error::Rejected)?;

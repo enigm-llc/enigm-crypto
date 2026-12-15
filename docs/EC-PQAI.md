@@ -520,8 +520,12 @@ exist. A setup that fails any check is discarded without changing state.
 A setup is processed before its sender is known, and costs the receiver
 three decapsulations. The checks of steps 1 to 3 need no private key and
 come first. The service limits the setups it accepts per sending device and
-receiver. A receiver processes at most 20 setups an hour from devices of
-accounts without a current local verification mark and keeps the rest waiting.
+receiver. A receiver processes at most 20 setups an hour from unverified
+senders and keeps the rest waiting. Other devices of the receiver's account
+share a separate window of 20 setups an hour only when the current local
+list confirms both devices as active. The account identifier alone grants
+no extra capacity. Both windows persist across restarts. Every setup still
+requires sender authentication.
 This applies to messages, deletions, detached packets and retries. Linking with
 a secret code is a separate operation. A caller hint cannot grant an exemption.
 A device whose setup opens but fails step 5 or 6 is ignored for an hour.
@@ -1699,6 +1703,7 @@ defect whatever else it achieves.
 | Witness freshness | 24 hours |
 | Witness quorum in production | 3 of 4 operators |
 | Setups processed from unverified accounts | 20 an hour |
+| Setups from other enrolled devices of the same account | 20 an hour, shared across those devices |
 | Checkpoint interval | 2 minutes |
 | Attachment chunk | 65,536 bytes |
 | Clock tolerance | 5 minutes |
