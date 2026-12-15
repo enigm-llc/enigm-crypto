@@ -262,9 +262,11 @@ application does not have to: it keeps the policy and the checkpoint
 current, learns accounts from the log, sends (making the sessions that are
 missing), empties the queue, and does the upkeep. The application gives it
 time, its root keys, a place for the generation and two small values, and
-where events go. Provide positive integer limits in `receiveBudget` with
-`windowMs`, `perDevice` and `perAccount` based on measured rotation and reconnect
-traffic. Use one serialized driver and durable, device-scoped storage. Each
+where events go. A 1.0.1 `DriverHost` works unchanged. New callers may use
+`DriverOptions` and omit the legacy `knows` hint. By default the rolling
+60-second window admits 12 units per device and at most 8 from one sending
+account. Override `receiveBudget` with positive integer `windowMs`, `perDevice`
+and `perAccount` based on measured rotation and reconnect traffic. Use one serialized driver and durable, device-scoped storage. Each
 delivery or retry round costs one unit. On `ReceiveDeferred`, schedule another
 pump at `retryAt` (milliseconds since epoch). A deferred delivery remains on
 the service. Apply independent admission at the service and to direct core

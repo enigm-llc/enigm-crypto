@@ -9,7 +9,7 @@ import type {Action, Content, ListChange, Notice, Peer} from './types.js';
 import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 
 /** What the application gives the driver: time, a little storage, its root keys, and where events go. */
-export interface DriverHost {
+export interface DriverOptions {
   now(): number;
   /** The five root public keys compiled into the application, in order. */
   readonly roots: readonly Bytes[];
@@ -22,7 +22,7 @@ export interface DriverHost {
   load(name: string): Promise<string | undefined>;
   save(name: string, value: string): Promise<void>;
   /** Measured limits shared by all queue routes and retries on this device. */
-  readonly receiveBudget: ReceiveBudget;
+  readonly receiveBudget?: ReceiveBudget;
   /** Fetch service ceilings before each pump. Requires a local 60-second window. */
   readonly useServiceReceiveLimits?: boolean;
   /** @deprecated Account verification is determined by the core. */
@@ -39,6 +39,12 @@ export interface DriverHost {
   onAlert?(reason: Bytes): Promise<void>;
   /** The account was emptied from another device or from the console: drop what this device shows. */
   onEmptied?(): Promise<void>;
+}
+
+// Preserve the callable method on the public 1.0.1 type. New hosts may omit it.
+export interface DriverHost extends DriverOptions {
+  /** @deprecated The core verifies accounts independently of this hint. */
+  knows(accountId: Bytes): Promise<boolean>;
 }
 
 const hex = (bytes: Bytes): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -71,7 +77,7 @@ export class MessagingDriver {
     private readonly client: MessagingClient,
     private readonly api: ServiceClient,
     private readonly self: Peer,
-    private readonly host: DriverHost,
+    private readonly host: DriverOptions,
   ) {}
 
   private async held(name: string): Promise<number> {

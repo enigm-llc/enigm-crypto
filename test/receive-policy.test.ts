@@ -44,3 +44,30 @@ test('each pump refreshes limits without resetting the durable window', async ()
   assert.equal(await driver.pump(), 1);
   assert.equal(acknowledged, 4);
 });
+
+test('a 1.0.1 host uses durable local limits without calling new service methods', async () => {
+  const store = new Map<string, string>();
+  const from = (account: number) => ({accountId: new Uint8Array(16).fill(account), deviceId: new Uint8Array(16)});
+  let now = 500;
+  const pending = Array.from({length: 15}, (_, i) => ({reference: i, from: from(i < 9 ? 1 : 2)}));
+  const ack = new Set<number>();
+  const api = {
+    queue: async () => pending.filter(item => !ack.has(item.reference)),
+    acknowledge: async (ref: number) => { ack.add(ref); },
+    acceptances: async () => [],
+  };
+  const client = {receiveDetached: async () => ({generation: 1, actions: []})};
+  const restart = () => new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, from(0), {
+    now: () => now, roots: [], knows: async () => true,
+    load: async name => store.get(name), save: async (name, value) => { store.set(name, value); },
+    onMessage: async () => {}, saveGeneration: async () => {},
+  });
+  await assert.rejects(restart().pump(), {retryAt: 60_500});
+  assert.equal(ack.size, 12);
+  assert.equal(ack.has(8), false);
+  await assert.rejects(restart().pump(), {retryAt: 60_500});
+  assert.equal(ack.size, 12);
+  now += 60_000;
+  assert.equal(await restart().pump(), 3);
+  assert.equal(ack.size, pending.length);
+});

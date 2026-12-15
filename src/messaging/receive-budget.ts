@@ -1,4 +1,4 @@
-import type {DriverHost} from './driver.js';
+import type {DriverOptions} from './driver.js';
 import {encodeBase64} from '../core/base64.js';
 import type {Peer} from './types.js';
 
@@ -9,10 +9,13 @@ export interface ReceiveBudget {
   readonly perAccount: number;
 }
 
+// Keep legacy hosts bounded even if they never opt into remote limits.
+const DEFAULT_BUDGET: ReceiveBudget = Object.freeze({windowMs: 60_000, perDevice: 12, perAccount: 8});
+
 export type ReceiveLimits = Pick<ReceiveBudget, 'perDevice' | 'perAccount'>;
 
 /** A service may tighten a local one-minute window but cannot enlarge or reset it. */
-export function effectiveReceiveBudget(local: ReceiveBudget, remote?: ReceiveLimits): ReceiveBudget {
+export function effectiveReceiveBudget(local: ReceiveBudget = DEFAULT_BUDGET, remote?: ReceiveLimits): ReceiveBudget {
   const {windowMs, perDevice, perAccount} = local;
   if (![windowMs, perDevice, perAccount].every(n => Number.isSafeInteger(n) && n > 0) || perAccount > perDevice) {
     throw new RangeError('Invalid local receive budget.');
@@ -36,7 +39,7 @@ const STORAGE = 'receive-window-v1';
 
 // The driver has one writer per device. Charge before work, including failed calls.
 // The durable window contains at most perDevice entries, independent of sender count.
-export async function admit(host: DriverHost, from: Peer, remote?: ReceiveLimits): Promise<void> {
+export async function admit(host: DriverOptions, from: Peer, remote?: ReceiveLimits): Promise<void> {
   const {windowMs, perDevice, perAccount} = effectiveReceiveBudget(host.receiveBudget, remote);
   const now = host.now();
   if (!Number.isSafeInteger(now) || now < 0) {

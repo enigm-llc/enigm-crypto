@@ -3,8 +3,8 @@
 ## Release policy
 
 Releases are distributed under Apache-2.0 with bundled Noble MIT notices. `1.0.0` was tagged with a
-GitHub release only and is superseded; `1.0.1` is the next planned release and remains unreleased
-while validation is incomplete. A published tag is never moved or reused: fixes ship as a new version. The public npm
+GitHub release only and is superseded. `1.0.1` was released on GitHub on 2026-12-11.
+The candidate for the next tag is `1.1.0`. A published tag is never moved or reused: fixes ship as a new version. The public npm
 registry is `https://registry.npmjs.org`; final releases use the `latest` dist-tag. The workflows
 reject prerelease versions and versions below 1.0.0.
 
@@ -75,7 +75,7 @@ npm run release:check
 npm run pack:verify
 npm run --silent sbom > enigm-crypto.cdx.json
 npm pack --dry-run
-node scripts/verify-release.mjs --tag v1.0.1
+node scripts/verify-release.mjs --tag v1.1.0
 # Native engine and iOS bridge (macOS, Rust 1.99.0):
 npm run test:native
 npm run test:bridge

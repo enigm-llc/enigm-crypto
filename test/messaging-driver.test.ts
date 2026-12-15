@@ -2,7 +2,7 @@
 // service's history moved on under a removal it had not finished.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MessagingDriver, type DriverHost} from '../src/messaging/driver.js';
+import {MessagingDriver, type DriverOptions} from '../src/messaging/driver.js';
 import type {MessagingClient} from '../src/messaging/client.js';
 import type {ServiceClient} from '../src/messaging/service.js';
 import {frame, number} from '../src/messaging/wire.js';
@@ -51,7 +51,7 @@ function world(history: {epoch: number; check: Uint8Array}) {
     putDetached: async () => {},
     emptiedAt: async () => undefined,
   };
-  const host: DriverHost = {
+  const host: DriverOptions = {
     now: () => 1_800_000_000_000,
     roots: ROOTS,
     saveGeneration: async () => {},
@@ -124,7 +124,7 @@ test('packets the core kept are tried again after the application restarts', asy
     object: async () => new Uint8Array(),
     acceptances: async () => [],
   };
-  const host: DriverHost = {
+  const host: DriverOptions = {
     now: () => 1_800_000_000_000,
     roots: ROOTS,
     saveGeneration: async () => {},
@@ -165,7 +165,7 @@ test('a deleted message the core keeps waiting is still reported as deleted', as
     accountProof: async () => undefined,
     policy: async () => new Uint8Array(),
   };
-  const host: DriverHost = {
+  const host: DriverOptions = {
     now: () => 1_800_000_000_000,
     roots: ROOTS,
     saveGeneration: async generation => { order.push(String(generation)); },
@@ -198,7 +198,7 @@ test('the driver asks for the policy of its own root set', async () => {
     policy: async (rootSet?: Uint8Array) => { asked.push(Buffer.from(rootSet ?? []).toString('hex')); return bytes(7); },
     checkpoint: async () => ({note: Uint8Array.from(Buffer.from('keys.example/v1\n0\n')), size: 0}),
   };
-  const host: DriverHost = {
+  const host: DriverOptions = {
     now: () => 1_800_000_000_000, roots: ROOTS, saveGeneration: async () => {}, load: async () => undefined,
     save: async () => {}, receiveBudget: {windowMs: 1000, perDevice: 100, perAccount: 50}, onMessage: async () => {},
   };
@@ -223,7 +223,7 @@ test('a root set is named by its five keys in order', () => {
 test('one durable receive window spans queue routes and preserves room for other accounts', async () => {
   let now = 1000;
   const storage = new Map<string, string>();
-  const host: DriverHost = {
+  const host: DriverOptions = {
     now: () => now, roots: ROOTS, saveGeneration: async () => {}, onMessage: async () => {},
     receiveBudget: {perDevice: 2, perAccount: 1, windowMs: 100},
     load: async name => storage.get(name), save: async (name, value) => { storage.set(name, value); },
@@ -252,7 +252,7 @@ test('one durable receive window spans queue routes and preserves room for other
 test('a deferred retry resumes at the next session after restart without another delivery', async () => {
   let now = 1000;
   const storage = new Map<string, string>();
-  const host: DriverHost = {
+  const host: DriverOptions = {
     now: () => now, roots: ROOTS, saveGeneration: async () => {}, onMessage: async () => {},
     receiveBudget: {perDevice: 2, perAccount: 2, windowMs: 100},
     load: async name => storage.get(name), save: async (name, value) => { storage.set(name, value); },
