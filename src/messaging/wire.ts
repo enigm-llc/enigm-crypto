@@ -133,6 +133,7 @@ export const Op = {
   objectInspect: 35,
   logNodeHash: 36,
   logMapNode: 37,
+  membershipInspect: 38,
   create: 100,
   join: 101,
   open: 102,
@@ -182,4 +183,9 @@ export const Op = {
   proveDevice: 157,
   fileEncrypt: 160,
   fileDecrypt: 161,
+  membershipSign: 170,
+  membershipAccept: 171,
+  membership: 172,
+  membershipObserve: 173,
+  membershipForget: 174,
 } as const;

@@ -6,7 +6,7 @@ import {EcPqaiError} from './bridge.js';
 import type {MessagingClient} from './client.js';
 import {rootSetId} from './root-set.js';
 import type {QueueItem, ServiceClient} from './service.js';
-import type {Action, Content, ListChange, Notice, Peer} from './types.js';
+import type {Action, Content, ListChange, Membership, MembershipChange, MembershipObservation, Notice, Peer} from './types.js';
 import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 
 /** What the application gives the driver: time, a little storage, its root keys, and where events go. */
@@ -40,6 +40,11 @@ export interface DriverOptions {
   onAlert?(reason: Bytes): Promise<void>;
   /** The account was emptied from another device or from the console: drop what this device shows. */
   onEmptied?(): Promise<void>;
+  /**
+   * Two members were shown different membership chains of this conversation.
+   * The core sends nothing to it any more; tell the user.
+   */
+  onMembershipFork?(conversationId: Bytes): Promise<void>;
 }
 
 // Preserve the callable method on the public 1.0.1 type. New hosts may omit it.
@@ -173,6 +178,69 @@ export class MessagingDriver {
       if (rest.packets.length) await this.api.putPackets(sent.messageId, rest.packets);
     }
     return sent.messageId;
+  }
+
+  /**
+   * Brings the membership chain of a conversation up to date (section 8.7):
+   * fetches the entries this device lacks, learns the device lists of signers
+   * it does not know yet, and accepts them. Returns the chain held, or nothing
+   * for a conversation that has none.
+   */
+  async syncMembership(conversationId: Bytes): Promise<Membership | undefined> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const held = await this.client.membership(conversationId);
+      const entries = await this.api.membershipEntries(conversationId, held ? held.seq + 1 : 0);
+      if (!entries.length) return held;
+      let accepted;
+      try {
+        accepted = await this.client.acceptMembership(conversationId, entries, this.host.now());
+      } catch (error) {
+        if ((await this.client.membership(conversationId))?.forked) await this.host.onMembershipFork?.(conversationId);
+        throw error;
+      }
+      await this.host.saveGeneration(accepted.generation);
+      if (accepted.seq !== undefined) return this.client.membership(conversationId);
+      await this.act(accepted.actions);
+    }
+    throw new Error('The membership chain could not be verified yet.');
+  }
+
+  /**
+   * Signs a change of a conversation's membership, appends it and accepts it.
+   * Starting a conversation, the first change adds this account as an
+   * administrator. If another administrator wrote first, the chain is
+   * fetched again and the change signed again on top of it.
+   */
+  async changeMembership(conversationId: Bytes, changes: readonly MembershipChange[]): Promise<Membership> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await this.syncMembership(conversationId);
+      const entry = await this.client.signMembership(conversationId, changes, this.host.now());
+      try {
+        await this.api.appendMembership(conversationId, entry);
+      } catch (error) {
+        if (answered(error, 409)) continue;
+        throw error;
+      }
+      const accepted = await this.client.acceptMembership(conversationId, [entry], this.host.now());
+      await this.host.saveGeneration(accepted.generation);
+      const held = accepted.seq === undefined ? await this.syncMembership(conversationId) : await this.client.membership(conversationId);
+      if (held) return held;
+    }
+    throw new Error('The membership of the conversation kept changing; try again.');
+  }
+
+  /**
+   * Compares what a member says it holds with this device's chain, fetching
+   * what this device lacks. A fork stops sending to the conversation.
+   */
+  async observeMembership(conversationId: Bytes, seq: number, head: Bytes): Promise<MembershipObservation> {
+    let observation = await this.client.observeMembership(conversationId, seq, head);
+    if (observation === 'behind') {
+      await this.syncMembership(conversationId);
+      observation = await this.client.observeMembership(conversationId, seq, head);
+    }
+    if (observation === 'fork') await this.host.onMembershipFork?.(conversationId);
+    return observation;
   }
 
   private async act(actions: readonly Action[]): Promise<void> {

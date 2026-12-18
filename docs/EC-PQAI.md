@@ -1840,7 +1840,8 @@ An implementation is tested against:
   and device lists, with lemmas for secrecy, authentication, agreement on
   identities, forward secrecy and recovery after compromise. Models of
   these six parts exist and their lemmas verify; removal of a device, eras,
-  transparency and the checks between peers are not modelled yet;
+  transparency, the checks between peers and membership chains (section
+  8.7) are not modelled yet;
 - migration drills in a laboratory: an algorithm declared unsafe, a forged
   policy, an attempted downgrade, old clients, devices offline during a
   migration.

@@ -120,6 +120,7 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 35 object inspect | object | conversation, message identifier, sender account, sender device, retention, content hash |
 | 36 log node hash | left, right | hash |
 | 37 log map node | key, value, left or empty, right or empty | hash, priority of the key |
+| 38 membership inspect | entry, signature | conversation, seq, previous entry hash, signer account, signer device, time, entry hash, changes (list) |
 | 100 create | absolute store path, storage key, known generation, device secret, account, time, era, head of the previous era | device, entry, signature, setup key, signature, receive key, signature, generation |
 | 101 join | absolute store path, storage key, known generation, device secret, account, time | device, identity key, setup key, signature, receive key, signature, generation |
 | 102 open | absolute store path, storage key, known generation, device secret, account, device | restored, generation |
@@ -169,6 +170,11 @@ device identifier. Times are milliseconds since the Unix epoch.
 | 157 prove device | challenge | signature, identity key |
 | 160 file encrypt | data, file identifier, salt, file key | header, commitment, chunks (list), chunk list, file hash |
 | 161 file decrypt | file key, header, commitment, chunks, chunk list, file hash | data |
+| 170 membership sign | conversation, changes (list), time | entry, signature |
+| 171 membership accept | conversation, entries (list of entry and signature), time | applied, seq, actions, generation |
+| 172 membership | conversation | held, seq, entry hash of the last entry, forked, members (list of account and administrator flag), former members (list) |
+| 173 membership observe | conversation, seq, first 16 bytes of an entry hash | 0 same, 1 behind, 2 fork |
+| 174 membership forget | conversation | generation |
 
 A proof is seven fields: last event, map root, inclusion path (hashes), map
 value, left child, right child, and the ancestors as a list of key, value,
@@ -177,6 +183,13 @@ sibling and a flag that says whether the path continues to the right.
 An action is a list whose first field is one byte: 1 fetch the device list of
 the account that follows; 2 fetch the keys of the device that follows;
 3 alert, with its reason.
+
+A membership change is a list of three fields: one byte for the action (1
+add, 2 remove, 3 role), the account, and one byte for the role (0 member,
+1 administrator; 0 for a removal). Operation 117 refuses, with `rejected`, an
+account that the membership chain held for the conversation does not make a
+member, and with `state` a conversation whose chain has forked or does not
+include this account (EC-PQAI section 8.7).
 
 A notice is 0 nothing, 1 session dropped, 2 link offer, 3 link accept (the
 extra field is the transcript of the offer), 4 history key, 5 verified
@@ -295,6 +308,28 @@ await driver.pump();                         // on start, on a push, on a timer
 await driver.maintain(true);                 // daily, and after the queue is empty
 ```
 
+Conversations with more than two accounts have a membership chain (EC-PQAI
+section 8.7). `changeMembership` signs a change, appends it and accepts it,
+signing again on top of the chain if another administrator wrote first;
+starting a conversation, the first change adds this account as an
+administrator. `syncMembership` fetches the entries the device lacks and the
+device lists of their signers. Inside the content of each message to such a
+conversation, give the `seq` of the chain and the first 16 bytes of its head;
+a receiver passes them to `observeMembership`, which fetches a newer chain and
+reports a fork through `onMembershipFork`. After a fork the core sends nothing
+to the conversation. When a packet is processed, show its content only if the
+sender's account is, or was, a member of the chain held.
+
+```ts
+await driver.changeMembership(conversation, [
+  {kind: 'add', accountId: self.accountId, role: 'administrator'},
+  {kind: 'add', accountId: contact, role: 'member'},
+]);
+const chain = await driver.syncMembership(conversation);
+const members = chain?.members.map(member => member.accountId) ?? [];
+await driver.send(conversation, members, content);
+```
+
 `bind(deviceRowId)` ties the device to the signed-in session with
 `proveDevice`. Linking a device and scanning a verification code stay calls
 of `MessagingClient`, because the user takes part in them.
@@ -329,6 +364,13 @@ const signed = await authority.assemble(policy, [
   {root: 4, signature: await authority.sign(thirdHolderSeeds, policy, random(32))},
 ]);
 ```
+
+A service that stores membership chains reads each entry with
+`Verifier.inspectMembershipEntry` before appending it (operation 38): the
+conversation, the position, the previous entry hash and the signing device.
+It appends an entry only if its previous entry hash is that of the last entry
+it holds, answers 409 otherwise, and keeps the entry hash. It cannot check
+the signature without the signer's device list; members do.
 
 Root key seeds are held offline by their holders: five keys, of which
 three sign each policy. `sign` runs where the holder is; `assemble` needs no
