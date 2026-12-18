@@ -337,3 +337,42 @@ fn device_list_entries_match() {
 
     assert_eq!(verification_code(&head, &arr(&v["verification_other"])), v["verification_code"].as_str().unwrap());
 }
+
+#[test]
+fn membership_entries_match() {
+    use ecpqai_core::membership::{entry_hash, Change, Entry, Role};
+
+    let all = vectors();
+    let v = &all["membership"];
+    let (founder, member, other) = (hex(&v["founder"]), hex(&v["member"]), hex(&v["other"]));
+    let entry = |seq: u32, previous: [u8; 64], signer_seq: u32, signer_head: [u8; 16], time: u64, changes: Vec<Change>| Entry {
+        suite: ecpqai_core::SUITE,
+        conversation_id: hex(&v["conversation_id"]),
+        seq,
+        previous,
+        signer_account_id: founder.clone(),
+        signer_device_id: arr(&v["signer_device_id"]),
+        signer_era: 0,
+        signer_seq,
+        signer_head,
+        time,
+        changes,
+    };
+
+    let first = entry(0, [0; 64], 3, arr(&v["signer_head"]), 1_800_000_000_000, vec![
+        Change::Add { account_id: founder.clone(), role: Role::Administrator },
+        Change::Add { account_id: member.clone(), role: Role::Member },
+        Change::Add { account_id: other.clone(), role: Role::Administrator },
+    ]);
+    assert_eq!(first.encode().unwrap(), hex(&v["first"]));
+    assert_eq!(Entry::decode(&hex(&v["first"])).unwrap(), first);
+    let head = entry_hash(&hex(&v["first"]), &counting(0x0e, 4691));
+    assert_eq!(head.to_vec(), hex(&v["first_entry_hash"]));
+
+    let second = entry(1, head, 4, arr(&v["signer_head_2"]), 1_800_000_000_005, vec![
+        Change::Remove { account_id: member },
+        Change::Role { account_id: other, role: Role::Member },
+    ]);
+    assert_eq!(second.encode().unwrap(), hex(&v["second"]));
+    assert_eq!(Entry::decode(&hex(&v["second"])).unwrap(), second);
+}
