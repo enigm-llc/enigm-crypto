@@ -2,7 +2,7 @@
 // service's history moved on under a removal it had not finished.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MessagingDriver, type DriverOptions} from '../src/messaging/driver.js';
+import {MEMBERSHIP_PAGE, MessagingDriver, type DriverOptions} from '../src/messaging/driver.js';
 import type {MessagingClient} from '../src/messaging/client.js';
 import type {ServiceClient} from '../src/messaging/service.js';
 import {frame, number} from '../src/messaging/wire.js';
@@ -368,7 +368,10 @@ function membershipWorld(options: {conflicts?: number; fetchFirst?: boolean} = {
       calls.push('learn');
       return undefined;
     },
-    membershipEntries: async (_conversation: Uint8Array, fromSeq: number) => service.slice(fromSeq),
+    membershipEntries: async (_conversation: Uint8Array, fromSeq: number, count: number) => {
+      calls.push(`get ${fromSeq}`);
+      return service.slice(fromSeq, fromSeq + count);
+    },
     appendMembership: async (_conversation: Uint8Array, signed: {encoded: Uint8Array; signature: Uint8Array}) => {
       if (conflicts > 0) {
         conflicts -= 1;
@@ -407,7 +410,7 @@ test('a membership change is signed on top of the chain the service holds', asyn
   const held = await driver.changeMembership(conversation, changes);
   assert.equal(held.seq, 1);
   assert.equal(service.length, 2);
-  assert.deepEqual(calls, ['sign 0', 'conflict', 'accept 0', 'sign 1', 'append 1', 'accept 1']);
+  assert.deepEqual(calls, ['get 0', 'sign 0', 'conflict', 'get 0', 'accept 0', 'sign 1', 'append 1', 'accept 1']);
 });
 
 test('membership entries wait for the device lists of their signers', async () => {
@@ -416,11 +419,20 @@ test('membership entries wait for the device lists of their signers', async () =
   const held = await driver.syncMembership(conversation);
   assert.equal(held?.seq, 1);
   // The core asked for a list; the driver learned the account and tried again.
-  assert.deepEqual(calls, ['accept 0,1', 'learn', 'accept 0,1']);
+  assert.deepEqual(calls, ['get 0', 'accept 0,1', 'learn', 'get 0', 'accept 0,1']);
   // Nothing new: no call to the core.
   calls.length = 0;
   assert.equal((await driver.syncMembership(conversation))?.seq, 1);
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, ['get 2']);
+});
+
+test('a chain longer than a page is fetched whole and accepted at once', async () => {
+  const {driver, calls, service, conversation, entry} = membershipWorld();
+  for (let seq = 0; seq < MEMBERSHIP_PAGE + 3; seq += 1) service.push(entry(seq % 256));
+  await driver.syncMembership(conversation);
+  // An entry of a removed device needs a later administrator's entry in the same acceptance,
+  // which may be on the next page: both pages go to the core together.
+  assert.deepEqual(calls.slice(0, 3), ['get 0', `get ${MEMBERSHIP_PAGE}`, `accept ${Array.from({length: MEMBERSHIP_PAGE + 3}, (_, seq) => seq % 256).join(',')}`]);
 });
 
 test('what a member holds is compared, fetched when newer and reported when forked', async () => {

@@ -6,7 +6,7 @@ import {EcPqaiError} from './bridge.js';
 import type {MessagingClient} from './client.js';
 import {rootSetId} from './root-set.js';
 import type {QueueItem, ServiceClient} from './service.js';
-import type {Action, Content, ListChange, Membership, MembershipChange, MembershipObservation, Notice, Peer} from './types.js';
+import type {Action, Content, ListChange, Membership, MembershipChange, MembershipObservation, Notice, Peer, SignedEntry} from './types.js';
 import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 
 /** What the application gives the driver: time, a little storage, its root keys, and where events go. */
@@ -57,6 +57,10 @@ const hex = (bytes: Bytes): string => Array.from(bytes, byte => byte.toString(16
 const samePeer = (left: Peer, right: Peer): boolean => hex(left.accountId) === hex(right.accountId) && hex(left.deviceId) === hex(right.deviceId);
 const statusOf = (error: unknown): string | undefined => (error instanceof EcPqaiError ? error.status : undefined);
 /** The service answered with this HTTP-like status, as the application's request function reports it. */
+// Entries of a membership chain asked for at once, and the most a chain fetched by a
+// client may hold.
+export const MEMBERSHIP_PAGE = 100;
+export const MEMBERSHIP_ENTRIES_MAX = 10_000;
 const answered = (error: unknown, status: number): boolean => (error as {status?: unknown} | null)?.status === status;
 
 /** What a device signs so that the service ties its signed-in session to it. Give it to `proveDevice`. */
@@ -189,7 +193,7 @@ export class MessagingDriver {
   async syncMembership(conversationId: Bytes): Promise<Membership | undefined> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const held = await this.client.membership(conversationId);
-      const entries = await this.api.membershipEntries(conversationId, held ? held.seq + 1 : 0);
+      const entries = await this.membershipAfter(conversationId, held ? held.seq + 1 : 0);
       if (!entries.length) return held;
       let accepted;
       try {
@@ -203,6 +207,19 @@ export class MessagingDriver {
       await this.act(accepted.actions);
     }
     throw new Error('The membership chain could not be verified yet.');
+  }
+
+  // Every entry from `fromSeq`, in pages. They are accepted together: an entry signed by a
+  // device that has since been removed counts only with a later administrator's entry in the
+  // same acceptance (section 8.7), which may be on the next page.
+  private async membershipAfter(conversationId: Bytes, fromSeq: number): Promise<SignedEntry[]> {
+    const entries: SignedEntry[] = [];
+    for (;;) {
+      const page = await this.api.membershipEntries(conversationId, fromSeq + entries.length, MEMBERSHIP_PAGE);
+      entries.push(...page);
+      if (page.length < MEMBERSHIP_PAGE) return entries;
+      if (entries.length >= MEMBERSHIP_ENTRIES_MAX) throw new Error('The membership chain is longer than this client accepts.');
+    }
   }
 
   /**

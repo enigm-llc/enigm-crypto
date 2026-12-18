@@ -372,6 +372,13 @@ It appends an entry only if its previous entry hash is that of the last entry
 it holds, answers 409 otherwise, and keeps the entry hash. It cannot check
 the signature without the signer's device list; members do.
 
+`membership/get` answers with up to `count` entries from `fromSeq`
+(`MEMBERSHIP_PAGE`, 100, per request). A service gives the full page when it
+holds that many entries: the driver keeps asking until a page comes back
+short, then accepts every entry at once, because an entry of a removed device
+counts only with a later administrator's entry in the same acceptance. A
+client fetches at most `MEMBERSHIP_ENTRIES_MAX` (10,000) entries of a chain.
+
 Root key seeds are held offline by their holders: five keys, of which
 three sign each policy. `sign` runs where the holder is; `assemble` needs no
 secret.

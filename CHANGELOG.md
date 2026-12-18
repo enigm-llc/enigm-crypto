@@ -13,7 +13,8 @@
   `observeMembership`, `forgetMembership`; `MessagingDriver.changeMembership`,
   `syncMembership`, `observeMembership` and the `onMembershipFork` callback;
   `ServiceClient.appendMembership` and `membershipEntries` for the service
-  operations `membership/append` and `membership/get`. Reference vectors cover
+  operations `membership/append` and `membership/get`, read in pages of
+  `MEMBERSHIP_PAGE` (100) entries that the driver accepts together. Reference vectors cover
   the entry encoding. Open issue 11 is closed.
 - `send` and `sendRemaining` now refuse accounts outside a membership chain the
   device holds for the conversation. Conversations without a chain behave as
