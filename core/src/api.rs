@@ -27,7 +27,7 @@ use crate::{
     setup::Randomness,
 };
 use crate::transparency::{self, AccountProof, AccountState, Ancestor, Hash, MapProof};
-use crate::{log, root};
+use crate::{log, membership, root};
 #[cfg(feature = "messaging")]
 use crate::{
     client::{Action, Client, Notice, Published},
@@ -71,6 +71,7 @@ pub mod op {
     pub const OBJECT_INSPECT: u16 = 35;
     pub const LOG_NODE_HASH: u16 = 36;
     pub const LOG_MAP_NODE: u16 = 37;
+    pub const MEMBERSHIP_INSPECT: u16 = 38;
 
     pub const CREATE: u16 = 100;
     pub const JOIN: u16 = 101;
@@ -121,6 +122,11 @@ pub mod op {
     pub const PROVE_DEVICE: u16 = 157;
     pub const FILE_ENCRYPT: u16 = 160;
     pub const FILE_DECRYPT: u16 = 161;
+    pub const MEMBERSHIP_SIGN: u16 = 170;
+    pub const MEMBERSHIP_ACCEPT: u16 = 171;
+    pub const MEMBERSHIP: u16 = 172;
+    pub const MEMBERSHIP_OBSERVE: u16 = 173;
+    pub const MEMBERSHIP_FORGET: u16 = 174;
 }
 
 /// Status codes of a call.
@@ -302,6 +308,35 @@ fn actions(actions: &[Action]) -> Vec<u8> {
             })
             .collect::<Vec<_>>(),
     )
+}
+
+/// A change of membership: action (1 add, 2 remove, 3 role), account, role.
+fn membership_change(change: &membership::Change) -> Vec<u8> {
+    let (action, role) = match change {
+        membership::Change::Add { role, .. } => (1u8, *role == membership::Role::Administrator),
+        membership::Change::Remove { .. } => (2, false),
+        membership::Change::Role { role, .. } => (3, *role == membership::Role::Administrator),
+    };
+    frame(&[&[action], change.account_id(), &[u8::from(role)]])
+}
+
+#[cfg(feature = "messaging")]
+fn membership_changes(items: Vec<&[u8]>) -> Result<Vec<membership::Change>> {
+    items
+        .into_iter()
+        .map(|item| {
+            let a = Arguments::parse(item, 3)?;
+            let account_id = a.bytes(1).to_vec();
+            let [role] = a.bytes(2) else { return Err(Error::Input) };
+            let role = membership::Role::from_byte(*role)?;
+            match a.bytes(0) {
+                [1] => Ok(membership::Change::Add { account_id, role }),
+                [2] if role == membership::Role::Member => Ok(membership::Change::Remove { account_id }),
+                [3] => Ok(membership::Change::Role { account_id, role }),
+                _ => Err(Error::Input),
+            }
+        })
+        .collect()
 }
 
 fn hashes(data: &[u8]) -> Result<Vec<Hash>> {
@@ -574,6 +609,25 @@ pub fn verify(operation: u16, input: &[u8]) -> Option<Result<Vec<u8>>> {
                 let seen = crate::message::inspect(a.bytes(0))?;
                 Ok(Results::default().bytes(&seen.conversation_id).bytes(&seen.message_id).bytes(&seen.account_id).bytes(&seen.device_id).number(u64::from(seen.retention)).bytes(&seen.content_hash).finish())
             }
+            op::MEMBERSHIP_INSPECT => {
+                // entry, signature: what a service checks before appending an entry (section
+                // 8.5). The signature is not verified here; members verify it.
+                let a = Arguments::parse(input, 2)?;
+                let entry = membership::Entry::decode(a.bytes(0))?;
+                if a.bytes(1).len() != signature::SIGNATURE {
+                    return Err(Error::Input);
+                }
+                Ok(Results::default()
+                    .bytes(&entry.conversation_id)
+                    .number(u64::from(entry.seq))
+                    .bytes(&entry.previous)
+                    .bytes(&entry.signer_account_id)
+                    .bytes(&entry.signer_device_id)
+                    .number(entry.time)
+                    .bytes(&membership::entry_hash(a.bytes(0), a.bytes(1)))
+                    .bytes(&list(&entry.changes.iter().map(membership_change).collect::<Vec<_>>()))
+                    .finish())
+            }
             op::IDENTITY_PUBLIC_KEY => {
                 let a = Arguments::parse(input, 1)?;
                 Ok(Results::default().bytes(&signature::public_key(&identity(a.bytes(0))?)?).finish())
@@ -722,6 +776,43 @@ pub fn call(session: &mut Session, operation: u16, input: &[u8]) -> Result<Vec<u
             // account, device, setup key and signature, receive key and signature, time
             let a = Arguments::parse(input, 7)?;
             out.number(client.accept_keys(&a.peer(0)?, a.signed(2), a.signed(4), a.number(6)?)?)
+        }
+        op::MEMBERSHIP_SIGN => {
+            // conversation, changes, time
+            let a = Arguments::parse(input, 3)?;
+            let published = client.sign_membership(a.bytes(0), membership_changes(a.list(1)?)?, a.number(2)?)?;
+            out.bytes(&published.encoded).bytes(&published.signature)
+        }
+        op::MEMBERSHIP_ACCEPT => {
+            // conversation, entries, time
+            let a = Arguments::parse(input, 3)?;
+            let (seq, fetch) = client.accept_membership(a.bytes(0), &entries(a.list(1)?)?, a.number(2)?)?;
+            out.flag(seq.is_some()).number(u64::from(seq.unwrap_or(0))).bytes(&actions(&fetch)).number(client.device().generation())
+        }
+        op::MEMBERSHIP => {
+            let a = Arguments::parse(input, 1)?;
+            match client.membership(a.bytes(0))? {
+                Some(held) => {
+                    let members = list(&held.members.iter().map(|(account_id, role)| frame(&[account_id, &[u8::from(*role == membership::Role::Administrator)]])).collect::<Vec<_>>());
+                    out.flag(true).number(u64::from(held.seq)).bytes(&held.head()).flag(held.forked).bytes(&members).bytes(&list(&held.former))
+                }
+                None => out.flag(false).number(0).bytes(&[]).flag(false).bytes(&[]).bytes(&[]),
+            }
+        }
+        op::MEMBERSHIP_OBSERVE => {
+            // conversation, seq, first 16 bytes of the entry hash
+            let a = Arguments::parse(input, 3)?;
+            let seq = u32::try_from(a.number(1)?).map_err(|_| Error::Input)?;
+            let observation = client.observe_membership(a.bytes(0), seq, a.bytes(2))?;
+            out.number(match observation {
+                membership::Observation::Same => 0,
+                membership::Observation::Behind => 1,
+                membership::Observation::Fork => 2,
+            })
+        }
+        op::MEMBERSHIP_FORGET => {
+            let a = Arguments::parse(input, 1)?;
+            out.number(client.forget_membership(a.bytes(0))?)
         }
         op::RECIPIENTS => {
             let a = Arguments::parse(input, 1)?;

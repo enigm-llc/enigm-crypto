@@ -732,8 +732,8 @@ follows from 100 members with 5 devices each.
 Which accounts are in a conversation MUST be established end to end: a
 device adds an account to the recipients of a conversation only on the
 authority of a membership change authenticated by an administrator of that
-conversation, never on the word of the service alone. Enigm's group
-certificates provide this; they are specified separately.
+conversation, never on the word of the service alone. Section 8.7 specifies
+how.
 
 The service MAY refuse a message that omits a device it considers active and
 return the identifiers it expected. The sender then refreshes its device
@@ -852,6 +852,9 @@ duties apply to whoever stores them.
 - Tell the sender when it has accepted the packets for each device.
 - Serve device lists, the latest setup key and receive key of each device,
   and pending registrations, to the accounts allowed to see them.
+- Keep the membership chain of each conversation (section 8.7), append an
+  entry only if it continues the last one it holds, so that two entries
+  never share a `seq`, and serve the chain to the members.
 - Send notifications that carry neither content nor keys.
 
 ### 8.6 Content that is not kept
@@ -868,6 +871,103 @@ Deleting a message for everyone deletes the object, every capsule and, as
 above, the content of undelivered packets. A device that has already opened
 a message, or a service that keeps data it was asked to delete, is outside
 what the protocol can control.
+
+### 8.7 Membership
+
+The accounts of a conversation with more than two members, and which of
+them administer it, are recorded in a chain of signed entries, as the
+devices of an account are (section 6). A conversation between two accounts
+has no chain: its two accounts are fixed when it is created, and a device
+sends to no other account in it.
+
+```
+struct {
+    u8     action;                 # 1 add, 2 remove, 3 role
+    opaque account_id<>;
+    u8     role;                   # 0 member, 1 administrator; 0 for remove
+} Change;
+
+struct {
+    u8     version;                # 1
+    u16    suite;
+    opaque conversation_id<>;
+    u32    seq;
+    opaque previous[64];           # entry hash of seq - 1, zero for seq 0
+    opaque signer_account_id<>;
+    opaque signer_device_id[16];
+    u32    signer_era;             # the signer's own device list, as the
+    u32    signer_seq;             # signing device held it
+    opaque signer_head[16];        # first bytes of its entry hash at that seq
+    u64    time;
+    Change changes<1..100>;
+} MembershipEntry;
+
+signature  = HybridSign(signer identity, "membership entry", encode(entry))
+entry_hash = H(frame(L("membership entry"), encode(entry), signature))
+```
+
+Applying the entries from `seq` 0, and the changes of each entry in order,
+gives the members and their roles. An entry is valid if all of the following
+hold.
+
+- `conversation_id` matches, `seq` and `previous` continue the chain, the
+  suite is one the device reads, and `time` is not earlier than the time of
+  the previous entry nor later than the device's clock and the tolerance of
+  section 2.
+- `seq` 0: every change is an `add`, and the first adds the signer's account
+  as an administrator.
+- Otherwise the signer's account is an administrator before the entry is
+  applied, or the entry has one change, the removal of the signer's own
+  account: a member may leave, but only an administrator changes anything
+  else.
+- `add`: the account is not a member. A conversation has at most 100
+  members.
+- `remove`: the account is a member.
+- `role`: the account is a member and the change gives it another role.
+- After the entry at least one administrator remains, unless no member
+  remains.
+- The signing device is active in the signer account's device list at
+  `signer_seq` of `signer_era`, as the verifying device holds that list
+  with the checks of section 12.4; `signer_head` matches that list; and the
+  signature verifies under that device's identity key. A device that holds
+  an earlier position of that list fetches the rest first.
+
+A device that has been removed from its account, or that belongs to an
+earlier era of it, signs no further entry, and its identity key is no longer
+held by verifiers. An entry it signed while it was active is accepted only
+if a later entry of the same chain verifies under an active device of an
+account that administers the conversation at that point: that signer
+accepted the earlier entry when it was made, and its signature covers it
+through `previous`. The last entry of a chain is therefore always verified
+in full, and an adversary who holds the key of a removed device cannot
+extend a chain.
+
+A device keeps, for each conversation that has a chain, the members, their
+roles, the accounts that were members, and the entry hash of every `seq`. It
+accepts entries only in order. An entry at a `seq` it already holds is
+compared; a different one is a fork, and the device stops sending to that
+conversation and warns the user. A rejected entry changes nothing.
+
+A device adds an account to the recipients of a conversation that has a
+chain only if its chain makes that account a member, and sends only while
+its own account is one. The service's list may be narrower, for instance
+while a removal reaches every member; the device then sends to the accounts
+in both. It never sends to an account outside the chain because the service
+names it. When it processes a packet (section 8.3, step 1), the sender's
+account must be a member or have been one.
+
+Members tell each other which chain they hold. Inside the content of the
+messages a device sends to such a conversation, it gives the `seq` of its
+chain and the first 16 bytes of the entry hash at that `seq`. A receiver
+that holds that `seq` compares the hash, and a mismatch is a fork as above;
+a receiver that holds less fetches the missing entries. A chain shown to
+some members but not to others is detected as soon as they write to each
+other.
+
+The chain shows the service which accounts administer a conversation and
+when its membership changed. The service already knows the members (section
+15.6); hiding them remains open (section 18, item 5). An entry with its
+signature is about 4,850 bytes, plus the encoded changes.
 
 ## 9. Attachments
 
@@ -1545,6 +1645,8 @@ For an adversary who has not held the secrets of a device of either party:
 - A member cannot alter another member's message or attachment.
 - A device cannot be added to an account without a signature from a device
   already in it.
+- An account cannot be added to a conversation that has a membership chain
+  without a signature from a device of one of its administrators.
 
 For an adversary who copied a device's secrets once:
 
@@ -1682,6 +1784,8 @@ defect whatever else it achieves.
 9. A witness operator counts once towards a quorum.
 10. A signature of an unknown type satisfies no requirement.
 11. A packet, setup or entry that is rejected changes no state.
+12. A device never sends to an account that the membership chain it holds
+    for the conversation does not make a member (section 8.7).
 
 ## 16. Constants
 
@@ -1689,6 +1793,7 @@ defect whatever else it achieves.
 | --- | --- |
 | Devices per account | 5 |
 | Recipient devices per message | 504 |
+| Members per conversation, changes per membership entry | 100, 100 |
 | Content body | 1 MiB |
 | Receive key lifetime, renewal | 14 days, 7 days |
 | Setup key lifetime, renewal | 90 days, 30 days |
@@ -1767,8 +1872,8 @@ An implementation is tested against:
    be served side by side (section 13.4).
 10. Mixing a secret exchanged when two users verify each other in person
     into their sessions.
-11. Binding conversation membership to device identities rather than to
-    profile identities.
+11. (Closed.) Conversation membership is bound to device identities
+    (section 8.7).
 
 ## 19. References
 

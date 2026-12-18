@@ -13,6 +13,7 @@ use crate::devices::{entry_hash, Action as EntryAction, DeviceList, Entry};
 use crate::encoding::{vec, Reader};
 use crate::history::Keyring;
 use crate::keys::{Owner, ReceiveKey, ReceivePrivateKey, SetupKey, SetupPrivateKey, DEVICE_ID, RECEIVE_KEY_LIFETIME, SETUP_KEY_LIFETIME};
+use crate::membership::{self, Accepted, Change, Membership, Observation, Signer, Signers};
 use crate::message::Content;
 use crate::linking::{self, Control, Mark};
 use crate::packet::{Packet, State, PAYLOAD_CONTROL, PAYLOAD_HISTORY_KEY, PAYLOAD_NONE};
@@ -44,6 +45,7 @@ const PENDING_LINK: u8 = 47;
 const VERIFIED: u8 = 49;
 const OBSERVED_LIST: u8 = 50;
 const LAST_REMOVAL: u8 = 51;
+const MEMBERSHIP: u8 = 52;
 
 /// First byte of the code two users scan to verify each other. Other codes of the
 /// application start differently, so that one cannot be taken for another.
@@ -154,6 +156,43 @@ impl PrivateKeys for OwnKeys {
 }
 
 /// A device list with how far the transparency log has confirmed it.
+/// The signers of membership entries, from the device lists this device has verified.
+struct ListedSigners<'a> {
+    client: &'a Client,
+}
+
+impl Signers for ListedSigners<'_> {
+    fn signer(&self, entry: &membership::Entry) -> Result<Signer> {
+        let Some(listed) = self.client.listed(&entry.signer_account_id)? else {
+            return Ok(Signer::Fetch);
+        };
+        let list = &listed.list;
+        if entry.signer_era > list.era || (entry.signer_era == list.era && entry.signer_seq > list.seq) {
+            return Ok(Signer::Fetch);
+        }
+        if entry.signer_era < list.era {
+            return Ok(Signer::Retired);
+        }
+        if list.heads[entry.signer_seq as usize][..membership::SHORT_HEAD] != entry.signer_head {
+            return Err(Error::Rejected);
+        }
+        match list.member(&entry.signer_device_id) {
+            // Active now and already at that position, with the transparency checks of
+            // section 12.4 for the entry that added it.
+            Some(member) if member.added_seq <= entry.signer_seq => {
+                if listed.proved.is_some_and(|seq| member.added_seq <= seq) {
+                    Ok(Signer::Active(member.identity.clone()))
+                } else {
+                    Ok(Signer::Fetch)
+                }
+            }
+            Some(_) => Err(Error::Rejected),
+            None if list.removed.contains(&entry.signer_device_id) => Ok(Signer::Retired),
+            None => Err(Error::Rejected),
+        }
+    }
+}
+
 struct Listed {
     list: DeviceList,
     /// Highest sequence number covered by a transparency proof, if any.
@@ -783,6 +822,7 @@ impl Client {
     /// stopped by an alert.
     pub fn send_remaining(&mut self, conversation_id: &[u8], message_id: &[u8; 16], devices: &[Peer]) -> Result<(Vec<crate::device::Addressed>, u64)> {
         self.may_send()?;
+        self.may_send_to(conversation_id, devices.iter().map(|peer| &peer.account_id[..]))?;
         for peer in devices {
             if !self.recipients(std::slice::from_ref(&peer.account_id))?.contains(peer) {
                 return Err(Error::State);
@@ -795,6 +835,7 @@ impl Client {
     /// them, so that its other devices receive the message too.
     pub fn send(&mut self, conversation_id: &[u8], accounts: &[Vec<u8>], retention: u8, content: &Content, now: u64) -> Result<Outgoing> {
         self.may_send()?;
+        self.may_send_to(conversation_id, accounts.iter().map(|account_id| &account_id[..]))?;
         let policy = self.writing_policy()?;
         let recipients = self.recipients(accounts)?;
         let stepping = self.take_steps(&recipients, &policy, now)?;
@@ -818,6 +859,118 @@ impl Client {
             self.device.write(batch)?;
         }
         self.device.send(conversation_id, retention, content, &recipients, &states)
+    }
+
+    // Membership of conversations (section 8.7)
+
+    /// The membership chain held for a conversation, if any.
+    pub fn membership(&self, conversation_id: &[u8]) -> Result<Option<Membership>> {
+        self.device.record(MEMBERSHIP, conversation_id)?.map(|record| Membership::decode(&record)).transpose()
+    }
+
+    /// A conversation that has a chain is sent to only while it has not forked, while this
+    /// account is a member, and only to its members (section 8.7).
+    fn may_send_to<'a>(&self, conversation_id: &[u8], mut accounts: impl Iterator<Item = &'a [u8]>) -> Result<()> {
+        let Some(held) = self.membership(conversation_id)? else {
+            return Ok(());
+        };
+        if held.forked || !held.is_member(self.device.account_id()) {
+            return Err(Error::State);
+        }
+        if accounts.any(|account_id| !held.is_member(account_id)) {
+            return Err(Error::Rejected);
+        }
+        Ok(())
+    }
+
+    /// Signs the next entry of a conversation's chain, or its first entry if none is held.
+    /// Nothing is stored: the caller gives the entry to the service and then accepts it with
+    /// `accept_membership`, like any other, once the service has appended it.
+    pub fn sign_membership(&mut self, conversation_id: &[u8], changes: Vec<Change>, now: u64) -> Result<Published> {
+        let held = self.membership(conversation_id)?;
+        if held.as_ref().is_some_and(|held| held.forked) {
+            return Err(Error::State);
+        }
+        let own = self.listed(self.device.account_id())?.ok_or(Error::State)?;
+        let mut signer_head = [0u8; membership::SHORT_HEAD];
+        signer_head.copy_from_slice(&own.list.head[..membership::SHORT_HEAD]);
+        let entry = membership::Entry {
+            suite: SUITE,
+            conversation_id: conversation_id.to_vec(),
+            seq: match &held {
+                Some(held) => held.seq.checked_add(1).ok_or(Error::State)?,
+                None => 0,
+            },
+            previous: held.as_ref().map_or([0u8; 64], Membership::head),
+            signer_account_id: self.device.account_id().to_vec(),
+            signer_device_id: *self.device.device_id(),
+            signer_era: own.list.era,
+            signer_seq: own.list.seq,
+            signer_head,
+            time: held.as_ref().map_or(now, |held| now.max(held.time)),
+            changes,
+        };
+        // The rules are checked before signing, so that this device never signs an entry
+        // that its peers would refuse.
+        Membership::apply(held.as_ref(), &entry, [0u8; 64])?;
+        let (identity, public_key) = self.identity()?;
+        let signature = entry.sign(&identity, &public_key, &self.device.random())?;
+        Ok(Published { encoded: entry.encode()?, signature })
+    }
+
+    /// Accepts entries of a conversation's chain, in order. Entries already held are compared:
+    /// a different one marks the conversation as forked, stops sending to it and is refused.
+    /// When the device lists of some signers must be fetched first, nothing is applied and
+    /// the actions say which.
+    pub fn accept_membership(&mut self, conversation_id: &[u8], entries: &[(Vec<u8>, Vec<u8>)], now: u64) -> Result<(Option<u32>, Vec<Action>)> {
+        let held = self.membership(conversation_id)?;
+        let policy = self.policy()?.ok_or(Error::State)?;
+        let accepted = Membership::accept(held.as_ref(), conversation_id, entries, |suite| policy.may_read(suite), &ListedSigners { client: self }, now)?;
+        match accepted {
+            Accepted::Applied(state) => {
+                let mut batch = Batch::new();
+                batch.put(MEMBERSHIP, conversation_id, &state.encode());
+                self.device.write(batch)?;
+                Ok((Some(state.seq), Vec::new()))
+            }
+            Accepted::Fetch(accounts) => Ok((None, accounts.into_iter().map(Action::FetchList).collect())),
+            Accepted::Fork => {
+                self.mark_forked(held)?;
+                Err(Error::Rejected)
+            }
+        }
+    }
+
+    /// Compares what a member says it holds with the chain held (section 8.7). A fork stops
+    /// sending to the conversation.
+    pub fn observe_membership(&mut self, conversation_id: &[u8], seq: u32, head: &[u8]) -> Result<Observation> {
+        let Some(held) = self.membership(conversation_id)? else {
+            return Ok(Observation::Behind);
+        };
+        let observation = held.observe(seq, head)?;
+        if observation == Observation::Fork {
+            self.mark_forked(Some(held))?;
+        }
+        Ok(observation)
+    }
+
+    fn mark_forked(&mut self, held: Option<Membership>) -> Result<()> {
+        let mut held = held.ok_or(Error::State)?;
+        if !held.forked {
+            held.forked = true;
+            let mut batch = Batch::new();
+            batch.put(MEMBERSHIP, &held.conversation_id.clone(), &held.encode());
+            self.device.write(batch)?;
+        }
+        Ok(())
+    }
+
+    /// Drops the chain of a conversation that this device no longer keeps, for instance when
+    /// the conversation is deleted. Accepting its entries again starts from the first.
+    pub fn forget_membership(&mut self, conversation_id: &[u8]) -> Result<u64> {
+        let mut batch = Batch::new();
+        batch.delete(MEMBERSHIP, conversation_id);
+        self.device.write(batch)
     }
 
     // Receiving
