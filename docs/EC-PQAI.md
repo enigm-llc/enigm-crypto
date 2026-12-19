@@ -936,11 +936,17 @@ A device that has been removed from its account, or that belongs to an
 earlier era of it, signs no further entry, and its identity key is no longer
 held by verifiers. An entry it signed while it was active is accepted only
 if a later entry of the same chain verifies under an active device of an
-account that administers the conversation at that point: that signer
-accepted the earlier entry when it was made, and its signature covers it
-through `previous`. The last entry of a chain is therefore always verified
-in full, and an adversary who holds the key of a removed device cannot
-extend a chain.
+account that administers the conversation in the last state the verifying
+device reached through verified entries alone: the state it held, or the
+state after the last entry it verified before the unverifiable ones. That
+signer accepted the earlier entry when it was made, and its signature covers
+it through `previous`. The changes of the entries being covered never decide
+who covers them, so an unverifiable entry cannot name its own coverer. When
+the first entry of the chain is itself unverifiable, there is no such state,
+and only an active device of the founding account covers it. The last entry
+of a chain is therefore always verified in full, and an adversary who holds
+the key of a removed device, or a service that forges entries in its name,
+cannot extend a chain.
 
 A device keeps, for each conversation that has a chain, the members, their
 roles, the accounts that were members, and the entry hash of every `seq`. It

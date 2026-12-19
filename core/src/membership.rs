@@ -313,11 +313,20 @@ impl Membership {
     /// positions already held are compared. A new entry signed by a device that has since left
     /// its account must be followed, in the same call, by an entry that verifies under an
     /// active device of an administrator; the last entry is always verified in full.
+    ///
+    /// Who may cover such entries is decided by the last state built from verified entries only
+    /// (the state held, or the state after the last entry verified before them), never by the
+    /// changes of the entries it covers: otherwise an entry no one can verify could make its own
+    /// coverer an administrator. With no verified state (the chain's first entry is not
+    /// verifiable), only an active device of the founding account covers it.
     pub fn accept(held: Option<&Membership>, conversation_id: &[u8], entries: &[(Vec<u8>, Vec<u8>)], reads: impl Fn(u16) -> bool, signers: &impl Signers, now: u64) -> Result<Accepted> {
         if entries.is_empty() {
             return Err(Error::Input);
         }
         let mut state = held.cloned();
+        // The last state reached through verified entries only, and the founding account.
+        let mut verified = held.cloned();
+        let mut founder: Option<Vec<u8>> = None;
         let mut retired = false;
         let mut fetch: Vec<Vec<u8>> = Vec::new();
         for (encoded, signed) in entries {
@@ -337,18 +346,26 @@ impl Membership {
             if !reads(entry.suite) || entry.time > now.saturating_add(CLOCK_TOLERANCE) {
                 return Err(Error::Rejected);
             }
-            let administrator_before = match &state {
-                None => true,
-                Some(current) => current.role(&entry.signer_account_id) == Some(Role::Administrator),
+            // Whether a verified entry by this signer covers the unverified entries before it.
+            let covers = match (&state, &verified) {
+                (None, _) => true,
+                (Some(_), Some(trusted)) => trusted.role(&entry.signer_account_id) == Some(Role::Administrator),
+                (Some(_), None) => founder.as_ref() == Some(&entry.signer_account_id),
             };
             let next = Membership::apply(state.as_ref(), &entry, this)?;
+            if entry.seq == 0 {
+                founder = Some(entry.signer_account_id.clone());
+            }
             match signers.signer(&entry)? {
                 Signer::Active(identity) => {
                     if !signature::verify(&identity, PURPOSE, encoded, signed) {
                         return Err(Error::Rejected);
                     }
-                    if administrator_before {
+                    if covers {
                         retired = false;
+                    }
+                    if !retired {
+                        verified = Some(next.clone());
                     }
                 }
                 Signer::Retired => retired = true,

@@ -216,9 +216,11 @@ export class MessagingDriver {
     const entries: SignedEntry[] = [];
     for (;;) {
       const page = await this.api.membershipEntries(conversationId, fromSeq + entries.length, MEMBERSHIP_PAGE);
+      // A page longer than asked for is refused before it is kept.
+      if (page.length > MEMBERSHIP_PAGE) throw new Error('The service returned more membership entries than asked for.');
       entries.push(...page);
+      if (entries.length > MEMBERSHIP_ENTRIES_MAX) throw new Error('The membership chain is longer than this client accepts.');
       if (page.length < MEMBERSHIP_PAGE) return entries;
-      if (entries.length >= MEMBERSHIP_ENTRIES_MAX) throw new Error('The membership chain is longer than this client accepts.');
     }
   }
 

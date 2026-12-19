@@ -435,6 +435,17 @@ test('a chain longer than a page is fetched whole and accepted at once', async (
   assert.deepEqual(calls.slice(0, 3), ['get 0', `get ${MEMBERSHIP_PAGE}`, `accept ${Array.from({length: MEMBERSHIP_PAGE + 3}, (_, seq) => seq % 256).join(',')}`]);
 });
 
+test('a page longer than asked for is refused before the chain is accepted', async () => {
+  const {driver, calls, service, conversation, entry} = membershipWorld();
+  for (let seq = 0; seq < 3; seq += 1) service.push(entry(seq));
+  const world = driver as unknown as {api: {membershipEntries: (c: Uint8Array, from: number, count: number) => Promise<unknown[]>}};
+  const honest = world.api.membershipEntries;
+  // A service that ignores `count`.
+  world.api.membershipEntries = async (c, from) => honest(c, from, MEMBERSHIP_PAGE + 1).then(() => Array.from({length: MEMBERSHIP_PAGE + 1}, () => service[0]));
+  await assert.rejects(driver.syncMembership(conversation), /more membership entries than asked for/);
+  assert.ok(!calls.some((call) => call.startsWith('accept')));
+});
+
 test('what a member holds is compared, fetched when newer and reported when forked', async () => {
   const {driver, service, forks, conversation, entry} = membershipWorld();
   service.push(entry(0));

@@ -315,11 +315,77 @@ fn an_entry_of_a_device_that_left_needs_a_later_administrator() {
     let state = applied(accept(None, &chain, &signers));
     assert!(state.is_member(&account(4)));
     assert!(!state.is_member(&account(2)));
-    // A retired signer of the first entry is covered the same way.
+    // A retired signer of the first entry: with no verified state, only another active device
+    // of the founding account covers it. Carol became an administrator in that very entry, so
+    // her entry does not.
     let mut founder_left = everyone_active();
     founder_left.set(1, Standing::Retired);
     assert_eq!(accept(None, &chain[..1], &founder_left), Err(Error::Rejected));
-    assert_eq!(applied(accept(None, &chain[..2], &founder_left)).seq, 1);
+    assert_eq!(accept(None, &chain[..2], &founder_left), Err(Error::Rejected));
+}
+
+/// A device of the founding account other than the one that founded the conversation.
+fn entry_by_second_device(chain: &[(Vec<u8>, Vec<u8>)], signer: u8, second: u8, time: u64, changes: Vec<Change>) -> (Vec<u8>, Vec<u8>) {
+    let (encoded, _) = entry(chain, signer, time, changes);
+    let decoded = Entry { signer_device_id: device(second), ..Entry::decode(&encoded).unwrap() };
+    let key = key(second);
+    let signed = decoded.sign(&key.private, &key.public, &[decoded.seq as u8; 32]).unwrap();
+    (decoded.encode().unwrap(), signed)
+}
+
+#[test]
+fn the_founding_account_covers_a_first_entry_of_a_device_that_left() {
+    let chain = founded();
+    let mut signers = everyone_active();
+    signers.set(1, Standing::Retired);
+    // Alice's other device, still active, signs the next entry.
+    signers.0.insert((account(1), device(9)), (Standing::Active, key(9).public));
+    let mut covered = chain.clone();
+    covered.push(entry_by_second_device(&covered, 1, 9, NOW, vec![remove(2)]));
+    let state = applied(accept(None, &covered, &signers));
+    assert_eq!(state.seq, 1);
+    assert!(!state.is_member(&account(2)));
+}
+
+#[test]
+fn an_unverifiable_entry_never_makes_its_own_coverer() {
+    // Alice founds with Bob; both hold the verified chain.
+    let signers = everyone_active();
+    let chain = vec![entry(&[], 1, NOW, vec![add(1, Role::Administrator), add(2, Role::Member)])];
+    let held = applied(accept(None, &chain, &signers));
+
+    // Alice's device has since left. A hostile service forges an entry "by" it that makes
+    // Mallory (4) an administrator; Mallory then signs the next entry with her active device.
+    let mut later = everyone_active();
+    later.set(1, Standing::Retired);
+    let mut forged = chain.clone();
+    forged.push(entry(&forged, 1, NOW, vec![add(4, Role::Administrator)]));
+    forged.push(entry(&forged, 4, NOW, vec![remove(2)]));
+    assert_eq!(accept(Some(&held), &forged[1..], &later), Err(Error::Rejected));
+
+    // The same, for a device that reads the chain from the start: the forged first entry names
+    // Mallory as an administrator, and her entry does not cover it.
+    let forged_genesis = vec![entry(&[], 1, NOW, vec![add(1, Role::Administrator), add(4, Role::Administrator), add(2, Role::Member)])];
+    let mut extended = forged_genesis.clone();
+    extended.push(entry(&extended, 4, NOW, vec![add(3, Role::Member)]));
+    assert_eq!(accept(None, &extended, &later), Err(Error::Rejected));
+
+    // Carol, made an administrator by the very entry she would cover, does not cover it either.
+    let mut promoted = chain.clone();
+    promoted.push(entry(&promoted, 1, NOW, vec![add(3, Role::Administrator)]));
+    promoted.push(entry(&promoted, 3, NOW, vec![remove(2)]));
+    assert_eq!(accept(Some(&held), &promoted[1..], &later), Err(Error::Rejected));
+
+    // An administrator of the verified state still covers an entry of a device that left:
+    // founded() names Carol an administrator from the start.
+    let chain = founded();
+    let held = applied(accept(None, &chain, &signers));
+    let mut covered = chain.clone();
+    covered.push(entry(&covered, 1, NOW, vec![add(4, Role::Member)]));
+    covered.push(entry(&covered, 3, NOW, vec![remove(2)]));
+    let state = applied(accept(Some(&held), &covered[1..], &later));
+    assert!(state.is_member(&account(4)));
+    assert!(!state.is_member(&account(2)));
 }
 
 #[test]

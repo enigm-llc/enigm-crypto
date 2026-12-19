@@ -19,6 +19,12 @@
 - `send` and `sendRemaining` now refuse accounts outside a membership chain the
   device holds for the conversation. Conversations without a chain behave as
   before.
+- Entries of removed devices are covered only by an administrator of the last
+  state reached through verified entries (or, for an unverifiable first entry,
+  by an active device of the founding account), never by an administrator that
+  those entries themselves added. Membership pages longer than requested are
+  refused before they are kept, and a chain of exactly `MEMBERSHIP_ENTRIES_MAX`
+  remaining entries is accepted.
 
 ## 1.1.0 — 2026-12-15 (GitHub release)
 
