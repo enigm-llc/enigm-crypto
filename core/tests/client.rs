@@ -1162,3 +1162,175 @@ fn a_deleted_message_whose_setup_waits_is_kept_and_opens_the_session_later() {
     deliver(&mut bob, &alice, &second, NOW).unwrap();
     assert_eq!(read(&mut bob, &alice, &second), b"2");
 }
+
+// Membership of conversations (section 8.7).
+
+mod membership_chains {
+    use super::*;
+    use ecpqai_core::membership::{Change, Observation, Role};
+
+    const GROUP: [u8; 16] = [0xd1; 16];
+
+    fn add(user: &User, role: Role) -> Change {
+        Change::Add { account_id: user.account_id.clone(), role }
+    }
+
+    fn signed(published: Published) -> (Vec<u8>, Vec<u8>) {
+        (published.encoded, published.signature)
+    }
+
+    /// Alice, Bob, Carol and Dave know each other; Alice has sessions to the others.
+    fn four(directory: &Directory) -> (User, User, User, User, Log) {
+        let mut log = Log::default();
+        let mut users: Vec<User> = (1..=4).map(|tag| user(directory, tag, &mut log)).collect();
+        for user in &mut users {
+            user.sync(&log, NOW);
+        }
+        for i in 0..users.len() {
+            for j in 0..users.len() {
+                if i != j {
+                    let (a, b) = if i < j { let (l, r) = users.split_at_mut(j); (&mut l[i], &r[0]) } else { let (l, r) = users.split_at_mut(i); (&mut r[0], &l[j]) };
+                    a.learn(b, &log, NOW);
+                }
+            }
+        }
+        for j in 1..users.len() {
+            let peer = users[j].peer();
+            users[0].client.prepare_session(&peer, b"", NOW).unwrap();
+        }
+        let dave = users.pop().unwrap();
+        let carol = users.pop().unwrap();
+        let bob = users.pop().unwrap();
+        let alice = users.pop().unwrap();
+        (alice, bob, carol, dave, log)
+    }
+
+    #[test]
+    fn group_messages_go_only_to_the_members_of_the_chain() {
+        let directory = Directory::new("membership");
+        let (mut alice, mut bob, carol, dave, _log) = four(&directory);
+        let members = [alice.account_id.clone(), bob.account_id.clone(), carol.account_id.clone()];
+
+        // Without a chain the client sends where it is told, as for two accounts.
+        assert!(alice.client.membership(&GROUP).unwrap().is_none());
+        let first = alice.client.sign_membership(&GROUP, vec![add(&alice, Role::Administrator), add(&bob, Role::Member), add(&carol, Role::Member)], NOW).unwrap();
+        // Signing stores nothing until the entry is accepted.
+        assert!(alice.client.membership(&GROUP).unwrap().is_none());
+        let mut chain = vec![signed(first)];
+        assert_eq!(alice.client.accept_membership(&GROUP, &chain, NOW).unwrap(), (Some(0), Vec::new()));
+        assert_eq!(bob.client.accept_membership(&GROUP, &chain, NOW).unwrap(), (Some(0), Vec::new()));
+
+        let sent = alice.client.send(&GROUP, &members, message::KEPT, &text(b"hello group"), NOW).unwrap();
+        assert_eq!(sent.packets.len(), 2);
+        // Dave is not a member: whatever the service says, nothing goes to him.
+        let with_dave = [members.to_vec(), vec![dave.account_id.clone()]].concat();
+        assert_eq!(alice.client.send(&GROUP, &with_dave, message::KEPT, &text(b"psst"), NOW).err(), Some(Error::Rejected));
+
+        // Bob is a member and cannot add Dave.
+        assert_eq!(bob.client.sign_membership(&GROUP, vec![add(&dave, Role::Member)], NOW).err(), Some(Error::Rejected));
+        // Alice removes Carol. Until Alice accepts her own entry, her chain is unchanged.
+        let removal = alice.client.sign_membership(&GROUP, vec![Change::Remove { account_id: carol.account_id.clone() }], NOW + 1).unwrap();
+        chain.push(signed(removal));
+        assert_eq!(alice.client.accept_membership(&GROUP, &chain, NOW + 1).unwrap().0, Some(1));
+        assert_eq!(bob.client.accept_membership(&GROUP, &chain[1..], NOW + 1).unwrap().0, Some(1));
+        assert_eq!(alice.client.send(&GROUP, &members, message::KEPT, &text(b"to carol"), NOW).err(), Some(Error::Rejected));
+        let held = bob.client.membership(&GROUP).unwrap().unwrap();
+        assert!(!held.is_member(&carol.account_id) && held.was_member(&carol.account_id));
+        assert_eq!(alice.client.send(&GROUP, &members[..2], message::KEPT, &text(b"without carol"), NOW).unwrap().packets.len(), 1);
+
+        // Bob hears of a different entry at a position he holds: he stops sending there.
+        let head = held.head();
+        assert_eq!(bob.client.observe_membership(&GROUP, 1, &head[..16]).unwrap(), Observation::Same);
+        assert_eq!(bob.client.observe_membership(&GROUP, 2, &[0; 16]).unwrap(), Observation::Behind);
+        assert_eq!(bob.client.observe_membership(&GROUP, 1, &[0; 16]).unwrap(), Observation::Fork);
+        bob.client.prepare_session(&alice.peer(), b"", NOW).unwrap();
+        assert_eq!(bob.client.send(&GROUP, &members[..2], message::KEPT, &text(b"stopped"), NOW).err(), Some(Error::State));
+        assert_eq!(bob.client.sign_membership(&GROUP, vec![Change::Remove { account_id: bob.account_id.clone() }], NOW).err(), Some(Error::State));
+        // Forgetting the conversation drops the chain.
+        bob.client.forget_membership(&GROUP).unwrap();
+        assert!(bob.client.membership(&GROUP).unwrap().is_none());
+
+        // A device whose account is no longer a member sends nothing to the conversation.
+        let mut carol = carol;
+        carol.client.accept_membership(&GROUP, &chain, NOW + 1).unwrap();
+        carol.client.prepare_session(&alice.peer(), b"", NOW).unwrap();
+        assert_eq!(carol.client.send(&GROUP, &members[..1], message::KEPT, &text(b"still here?"), NOW).err(), Some(Error::State));
+    }
+
+    #[test]
+    fn entries_wait_for_the_signers_lists() {
+        let directory = Directory::new("membership-fetch");
+        let mut log = Log::default();
+        let mut alice = user(&directory, 1, &mut log);
+        let mut erin = user(&directory, 5, &mut log);
+        alice.sync(&log, NOW);
+        erin.sync(&log, NOW);
+        alice.learn(&erin, &log, NOW);
+        let chain = vec![signed(alice.client.sign_membership(&GROUP, vec![add(&alice, Role::Administrator), add(&erin, Role::Member)], NOW).unwrap())];
+        // Erin has not seen Alice's list: she is told to fetch it, and holds nothing yet.
+        assert_eq!(erin.client.accept_membership(&GROUP, &chain, NOW).unwrap(), (None, vec![Action::FetchList(alice.account_id.clone())]));
+        assert!(erin.client.membership(&GROUP).unwrap().is_none());
+        // A list without a transparency proof is not enough either.
+        erin.client.accept_list(&alice.account_id, &alice.entries, None).unwrap();
+        assert_eq!(erin.client.accept_membership(&GROUP, &chain, NOW).unwrap().0, None);
+        erin.client.accept_list(&alice.account_id, &[], Some(&log.proof(&alice.account_id))).unwrap();
+        assert_eq!(erin.client.accept_membership(&GROUP, &chain, NOW).unwrap(), (Some(0), Vec::new()));
+    }
+
+    #[test]
+    fn an_entry_of_a_removed_device_counts_only_under_a_later_administrator() {
+        let directory = Directory::new("membership-removed");
+        let mut log = Log::default();
+        let mut alice = user(&directory, 1, &mut log);
+        let mut bob = user(&directory, 2, &mut log);
+        let mut erin = user(&directory, 5, &mut log);
+
+        // Alice's tablet joins her account.
+        let store = Store::open(&directory.0.join("tablet.db"), &STORAGE_KEY, 0, random(7000)).unwrap();
+        let (mut tablet, identity, _) = Client::join(store, &alice.account_id, random(7001), NOW).unwrap();
+        let added = alice.client.add_device(tablet.peer().device_id, &identity, NOW).unwrap();
+        alice.entries.push((added.encoded, added.signature));
+        log.record(&alice.list());
+        tablet.accept_list(&alice.account_id, &alice.entries, None).unwrap();
+        tablet.accept_policy(&authority().policy, &authority().roots, NOW).unwrap();
+        for user in [&mut alice, &mut bob, &mut erin] {
+            user.sync(&log, NOW);
+        }
+        bob.learn(&alice, &log, NOW);
+        alice.learn(&bob, &log, NOW);
+
+        // The tablet founds the conversation for Alice and Bob.
+        let mut chain = vec![signed(tablet.sign_membership(&GROUP, vec![Change::Add { account_id: alice.account_id.clone(), role: Role::Administrator }, add(&bob, Role::Member)], NOW).unwrap())];
+        assert_eq!(bob.client.accept_membership(&GROUP, &chain, NOW).unwrap().0, Some(0));
+        assert_eq!(alice.client.accept_membership(&GROUP, &chain, NOW).unwrap().0, Some(0));
+
+        // The tablet is removed from Alice's account.
+        let removed = alice.client.remove_device(tablet.peer().device_id, NOW + 1).unwrap();
+        alice.entries.push((removed.encoded, removed.signature));
+        log.record(&alice.list());
+        erin.sync(&log, NOW + 1);
+        erin.learn(&alice, &log, NOW + 1);
+
+        // Erin, who sees the chain for the first time, cannot rely on an entry whose signer
+        // has left: its key could have been taken.
+        assert_eq!(erin.client.accept_membership(&GROUP, &chain, NOW + 1).err(), Some(Error::Rejected));
+        // Nor can a device of Alice's own account that had not accepted it before.
+        let store = Store::open(&directory.0.join("laptop.db"), &STORAGE_KEY, 0, random(7100)).unwrap();
+        let (mut laptop, identity, _) = Client::join(store, &alice.account_id, random(7101), NOW).unwrap();
+        let laptop_added = alice.client.add_device(laptop.peer().device_id, &identity, NOW + 1).unwrap();
+        alice.entries.push((laptop_added.encoded, laptop_added.signature));
+        laptop.accept_list(&alice.account_id, &alice.entries, None).unwrap();
+        laptop.accept_policy(&authority().policy, &authority().roots, NOW).unwrap();
+        assert_eq!(laptop.accept_membership(&GROUP, &chain, NOW + 1).err(), Some(Error::Rejected));
+        // Alice's phone, an administrator's active device that accepted the entry when it was
+        // made, continues the chain; that covers the tablet's entry.
+        chain.push(signed(alice.client.sign_membership(&GROUP, vec![add(&erin, Role::Member)], NOW + 2).unwrap()));
+        // The phone signed with Alice's list after the laptop joined: Erin fetches it first.
+        assert_eq!(erin.client.accept_membership(&GROUP, &chain, NOW + 2).unwrap(), (None, vec![Action::FetchList(alice.account_id.clone())]));
+        log.record(&alice.list());
+        erin.sync(&log, NOW + 2);
+        erin.learn(&alice, &log, NOW + 2);
+        assert_eq!(erin.client.accept_membership(&GROUP, &chain, NOW + 2).unwrap().0, Some(1));
+        assert!(erin.client.membership(&GROUP).unwrap().unwrap().is_member(&erin.account_id));
+    }
+}

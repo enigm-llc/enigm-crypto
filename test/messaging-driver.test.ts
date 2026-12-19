@@ -2,7 +2,7 @@
 // service's history moved on under a removal it had not finished.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MessagingDriver, type DriverOptions} from '../src/messaging/driver.js';
+import {MEMBERSHIP_PAGE, MessagingDriver, type DriverOptions} from '../src/messaging/driver.js';
 import type {MessagingClient} from '../src/messaging/client.js';
 import type {ServiceClient} from '../src/messaging/service.js';
 import {frame, number} from '../src/messaging/wire.js';
@@ -322,4 +322,138 @@ test('deferred retries allow other accounts through and survive together across 
   assert.equal(await restart().pump(), 0);
   assert.deepEqual(retried, [1, 2]);
   assert.equal(storage.get('deferred-retry'), '');
+});
+
+// Membership chains: what the driver fetches, signs and appends around the core.
+
+function membershipWorld(options: {conflicts?: number; fetchFirst?: boolean} = {}) {
+  const calls: string[] = [];
+  const service: {encoded: Uint8Array; signature: Uint8Array}[] = [];
+  let held = -1;
+  let forked = false;
+  let conflicts = options.conflicts ?? 0;
+  let fetchFirst = options.fetchFirst ?? false;
+  const entry = (seq: number) => ({encoded: Uint8Array.of(seq), signature: Uint8Array.of(0xee, seq)});
+  const state = () => (held < 0 ? undefined : {seq: held, head: bytes(held + 1), forked, members: [], former: []});
+  const client = {
+    state: async () => ({restored: false, generation: 1, checkpointSize: 0}),
+    usePolicy: async () => 1,
+    membership: async () => state(),
+    acceptMembership: async (_conversation: Uint8Array, entries: {encoded: Uint8Array}[]) => {
+      calls.push(`accept ${entries.map(item => item.encoded[0]).join(',')}`);
+      if (fetchFirst) {
+        fetchFirst = false;
+        return {actions: [{kind: 'fetch-list', accountId: bytes(5).subarray(0, 16)}], generation: 2};
+      }
+      held = entries[entries.length - 1]!.encoded[0]!;
+      return {seq: held, actions: [], generation: 3};
+    },
+    signMembership: async () => {
+      calls.push(`sign ${held + 1}`);
+      return entry(held + 1);
+    },
+    observeMembership: async (_conversation: Uint8Array, seq: number, head: Uint8Array) => {
+      if (seq > held) return 'behind';
+      if (head[0] !== seq + 1) {
+        forked = true;
+        return 'fork';
+      }
+      return 'same';
+    },
+  };
+  const api = {
+    policy: async () => bytes(1),
+    checkpoint: async () => ({note: Uint8Array.from(Buffer.from('origin\n0\nroot\n')), size: 0}),
+    accountProof: async () => {
+      calls.push('learn');
+      return undefined;
+    },
+    membershipEntries: async (_conversation: Uint8Array, fromSeq: number, count: number) => {
+      calls.push(`get ${fromSeq}`);
+      return service.slice(fromSeq, fromSeq + count);
+    },
+    appendMembership: async (_conversation: Uint8Array, signed: {encoded: Uint8Array; signature: Uint8Array}) => {
+      if (conflicts > 0) {
+        conflicts -= 1;
+        // Another administrator wrote first.
+        service.push(entry(service.length));
+        calls.push('conflict');
+        throw Object.assign(new Error('conflict'), {status: 409});
+      }
+      if (signed.encoded[0] !== service.length) throw new Error('not the next entry');
+      service.push(signed);
+      calls.push(`append ${signed.encoded[0]}`);
+      return {seq: signed.encoded[0]!};
+    },
+  };
+  const forks: number[] = [];
+  const host: DriverOptions = {
+    now: () => 1_800_000_000_000,
+    roots: ROOTS,
+    saveGeneration: async () => {},
+    load: async () => undefined,
+    save: async () => {},
+    onMessage: async () => {},
+    onMembershipFork: async () => { forks.push(held); },
+  };
+  const self = {accountId: bytes(9).subarray(0, 16), deviceId: bytes(8).subarray(0, 16)};
+  const driver = new MessagingDriver(client as unknown as MessagingClient, api as unknown as ServiceClient, self, host);
+  const conversation = bytes(0xd1).subarray(0, 16);
+  return {driver, calls, service, forks, conversation, entry};
+}
+
+test('a membership change is signed on top of the chain the service holds', async () => {
+  const {driver, calls, service, conversation} = membershipWorld({conflicts: 1});
+  const changes = [{kind: 'add' as const, accountId: bytes(9).subarray(0, 16), role: 'administrator' as const}];
+  // The first try loses to another administrator: the driver fetches that entry, accepts it
+  // and signs again after it.
+  const held = await driver.changeMembership(conversation, changes);
+  assert.equal(held.seq, 1);
+  assert.equal(service.length, 2);
+  assert.deepEqual(calls, ['get 0', 'sign 0', 'conflict', 'get 0', 'accept 0', 'sign 1', 'append 1', 'accept 1']);
+});
+
+test('membership entries wait for the device lists of their signers', async () => {
+  const {driver, calls, service, conversation, entry} = membershipWorld({fetchFirst: true});
+  service.push(entry(0), entry(1));
+  const held = await driver.syncMembership(conversation);
+  assert.equal(held?.seq, 1);
+  // The core asked for a list; the driver learned the account and tried again.
+  assert.deepEqual(calls, ['get 0', 'accept 0,1', 'learn', 'get 0', 'accept 0,1']);
+  // Nothing new: no call to the core.
+  calls.length = 0;
+  assert.equal((await driver.syncMembership(conversation))?.seq, 1);
+  assert.deepEqual(calls, ['get 2']);
+});
+
+test('a chain longer than a page is fetched whole and accepted at once', async () => {
+  const {driver, calls, service, conversation, entry} = membershipWorld();
+  for (let seq = 0; seq < MEMBERSHIP_PAGE + 3; seq += 1) service.push(entry(seq % 256));
+  await driver.syncMembership(conversation);
+  // An entry of a removed device needs a later administrator's entry in the same acceptance,
+  // which may be on the next page: both pages go to the core together.
+  assert.deepEqual(calls.slice(0, 3), ['get 0', `get ${MEMBERSHIP_PAGE}`, `accept ${Array.from({length: MEMBERSHIP_PAGE + 3}, (_, seq) => seq % 256).join(',')}`]);
+});
+
+test('a page longer than asked for is refused before the chain is accepted', async () => {
+  const {driver, calls, service, conversation, entry} = membershipWorld();
+  for (let seq = 0; seq < 3; seq += 1) service.push(entry(seq));
+  const world = driver as unknown as {api: {membershipEntries: (c: Uint8Array, from: number, count: number) => Promise<unknown[]>}};
+  const honest = world.api.membershipEntries;
+  // A service that ignores `count`.
+  world.api.membershipEntries = async (c, from) => honest(c, from, MEMBERSHIP_PAGE + 1).then(() => Array.from({length: MEMBERSHIP_PAGE + 1}, () => service[0]));
+  await assert.rejects(driver.syncMembership(conversation), /more membership entries than asked for/);
+  assert.ok(!calls.some((call) => call.startsWith('accept')));
+});
+
+test('what a member holds is compared, fetched when newer and reported when forked', async () => {
+  const {driver, service, forks, conversation, entry} = membershipWorld();
+  service.push(entry(0));
+  await driver.syncMembership(conversation);
+  service.push(entry(1));
+  // The member is ahead: the driver fetches the entry it lacks.
+  assert.equal(await driver.observeMembership(conversation, 1, bytes(2).subarray(0, 16)), 'same');
+  assert.deepEqual(forks, []);
+  assert.equal(await driver.observeMembership(conversation, 1, bytes(7).subarray(0, 16)), 'fork');
+  assert.deepEqual(forks, [1]);
 });

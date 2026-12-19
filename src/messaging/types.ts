@@ -213,6 +213,49 @@ export interface PublishedKeyOwner {
   readonly keyId: Bytes;
 }
 
+/** The role of an account in a conversation that has a membership chain (section 8.7). */
+export type MembershipRole = 'member' | 'administrator';
+
+/** One change of a membership entry. A removal carries no role. */
+export type MembershipChange =
+  | {readonly kind: 'add'; readonly accountId: Bytes; readonly role: MembershipRole}
+  | {readonly kind: 'remove'; readonly accountId: Bytes}
+  | {readonly kind: 'role'; readonly accountId: Bytes; readonly role: MembershipRole};
+
+/** The chain of a conversation as this device holds it. */
+export interface Membership {
+  readonly seq: number;
+  /** Entry hash of the last entry. Members show each other its first 16 bytes. */
+  readonly head: Bytes;
+  /** A different entry was shown for a position held: nothing is sent to the conversation. */
+  readonly forked: boolean;
+  readonly members: {readonly accountId: Bytes; readonly role: MembershipRole}[];
+  /** Accounts that were members and are no longer. */
+  readonly former: Bytes[];
+}
+
+/** The result of accepting membership entries. */
+export interface MembershipAccepted {
+  /** The position now held, or absent if nothing was applied because device lists must be fetched first. */
+  readonly seq?: number;
+  readonly actions: Action[];
+  readonly generation: number;
+}
+
+/** How what a member says it holds compares with the chain held. */
+export type MembershipObservation = 'same' | 'behind' | 'fork';
+
+/** What a service reads from a membership entry before appending it. The signature is not checked. */
+export interface MembershipEntryHeader {
+  readonly conversationId: Bytes;
+  readonly seq: number;
+  readonly previous: Bytes;
+  readonly signer: Peer;
+  readonly time: number;
+  readonly entryHash: Bytes;
+  readonly changes: MembershipChange[];
+}
+
 /** The clear header of a message object and its content hash. */
 export interface ObjectHeader {
   readonly conversationId: Bytes;

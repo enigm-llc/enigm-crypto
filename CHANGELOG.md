@@ -1,6 +1,32 @@
 # Changelog
 
-## 1.1.0 — Release candidate
+## 1.2.0 — Release candidate
+
+- Specify and implement membership chains of conversations (`docs/EC-PQAI.md`
+  section 8.7): entries signed by device identity keys that say which accounts
+  belong to a conversation and which of them administer it, as section 8.1
+  requires. The client keeps one chain per conversation and refuses to send to
+  an account outside it, or to a conversation whose chain has forked. An entry
+  by a device that has left its account counts only when a later entry by an
+  administrator's active device covers it. Operations 38 and 170 to 174;
+  `MessagingClient.signMembership`, `acceptMembership`, `membership`,
+  `observeMembership`, `forgetMembership`; `MessagingDriver.changeMembership`,
+  `syncMembership`, `observeMembership` and the `onMembershipFork` callback;
+  `ServiceClient.appendMembership` and `membershipEntries` for the service
+  operations `membership/append` and `membership/get`, read in pages of
+  `MEMBERSHIP_PAGE` (100) entries that the driver accepts together. Reference vectors cover
+  the entry encoding. Open issue 11 is closed.
+- `send` and `sendRemaining` now refuse accounts outside a membership chain the
+  device holds for the conversation. Conversations without a chain behave as
+  before.
+- Entries of removed devices are covered only by an administrator of the last
+  state reached through verified entries (or, for an unverifiable first entry,
+  by an active device of the founding account), never by an administrator that
+  those entries themselves added. Membership pages longer than requested are
+  refused before they are kept, and a chain of exactly `MEMBERSHIP_ENTRIES_MAX`
+  remaining entries is accepted.
+
+## 1.1.0 — 2026-12-15 (GitHub release)
 
 - Keep the 1.0.1 driver host contract. Without explicit configuration a durable
   rolling minute permits 12 receive work units per device and 8 per sending

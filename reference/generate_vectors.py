@@ -159,6 +159,26 @@ def device_list_vector():
     }
 
 
+def membership_vector():
+    conversation, founder, member, other = seq(0x60, 16), seq(0x70, 16), seq(0x71, 20), seq(0x72, 64)
+    device, head = seq(0x80, 16), seq(0x90, 16)
+    first = structures.membership_entry(
+        conversation, 0, bytes(64), founder, device, 0, 3, head, 1_800_000_000_000,
+        [structures.membership_change(1, founder, 1), structures.membership_change(1, member, 0),
+         structures.membership_change(1, other, 1)])
+    signature = seq(0x0E, 4691)
+    first_hash = structures.membership_entry_hash(first, signature)
+    second = structures.membership_entry(
+        conversation, 1, first_hash, founder, device, 0, 4, seq(0x91, 16), 1_800_000_000_005,
+        [structures.membership_change(2, member, 0), structures.membership_change(3, other, 0)])
+    return {
+        "conversation_id": conversation, "founder": founder, "member": member, "other": other,
+        "signer_device_id": device, "signer_head": head, "signer_head_2": seq(0x91, 16),
+        "signature_rule": "4691 bytes counting up from 0e",
+        "first": first, "first_entry_hash": first_hash, "second": second,
+    }
+
+
 def history_vector():
     binding = dict(account_id=seq(0x30, 16), conversation_id=seq(0x10, 16), message_id=seq(0x20, 16),
                    sender_account_id=seq(0x31, 16), sender_device_id=seq(0x40, 16), content_hash=seq(0x00, 64))
@@ -193,6 +213,7 @@ def build() -> str:
         "structures": structures_vector(),
         "packet": packet_vector(),
         "device_list": device_list_vector(),
+        "membership": membership_vector(),
         "history": history_vector(),
         "file": file_vector(),
     }

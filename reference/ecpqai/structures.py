@@ -109,6 +109,30 @@ def entry_hash(encoded: bytes, signature: bytes) -> bytes:
     return H(frame(label("device list entry"), encoded, signature))
 
 
+def membership_change(action: int, account_id: bytes, role: int) -> bytes:
+    """Section 8.7: 1 add, 2 remove (role 0), 3 role; role 0 member, 1 administrator."""
+    if action not in (1, 2, 3) or role not in (0, 1) or (action == 2 and role != 0) \
+            or not 16 <= len(account_id) <= 64:
+        raise ValueError("bad change")
+    return u8(action) + vec(account_id) + u8(role)
+
+
+def membership_entry(conversation_id: bytes, seq: int, previous: bytes, signer_account_id: bytes,
+                     signer_device_id: bytes, signer_era: int, signer_seq: int, signer_head: bytes,
+                     time: int, changes: list[bytes]) -> bytes:
+    _lengths((previous, 64), (signer_device_id, 16), (signer_head, 16))
+    if not 16 <= len(conversation_id) <= 64 or not 16 <= len(signer_account_id) <= 64 \
+            or not 1 <= len(changes) <= 100:
+        raise ValueError("bad membership entry")
+    return (u8(1) + u16(SUITE) + vec(conversation_id) + u32(seq) + previous + vec(signer_account_id)
+            + signer_device_id + u32(signer_era) + u32(signer_seq) + signer_head + u64(time)
+            + u8(len(changes)) + b"".join(changes))
+
+
+def membership_entry_hash(encoded: bytes, signature: bytes) -> bytes:
+    return H(frame(label("membership entry"), encoded, signature))
+
+
 def verification_code(first: bytes, second: bytes) -> str:
     low, high = sorted((first, second))
     digest = H(frame(label("verification code"), low, high))

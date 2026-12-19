@@ -1,8 +1,9 @@
 import type {Bridge} from './bridge.js';
 import type {
   AccountProof, Action, Checkpoint, Content, Created, Delivery, EncryptedFile, HistoryRotation, Joined,
-  ListChange, Maintenance, Notice, Opened, Packet, Peer, Policy, Published, Received, Retried, Sent,
-  SignedEntry, State, StoreOptions, VerifiedDeviceList,
+  ListChange, Maintenance, Membership, MembershipAccepted, MembershipChange, MembershipEntryHeader,
+  MembershipObservation, MembershipRole, Notice, Opened, Packet, Peer, Policy, Published, Received, Retried,
+  Sent, SignedEntry, State, StoreOptions, VerifiedDeviceList,
   ObjectHeader, PublishedKeyOwner,
 } from './types.js';
 import {
@@ -59,6 +60,32 @@ function toActions(field: Bytes): Action[] {
 
 function entriesField(entries: readonly SignedEntry[]): Bytes {
   return frame(entries.map(entry => frame([entry.encoded, entry.signature])));
+}
+
+const roleByte = (role: MembershipRole): Bytes => Uint8Array.of(role === 'administrator' ? 1 : 0);
+const toRole = (field: Bytes): MembershipRole => (toFlag(field) ? 'administrator' : 'member');
+
+function changesField(changes: readonly MembershipChange[]): Bytes {
+  return frame(changes.map(change => {
+    switch (change.kind) {
+      case 'add': return frame([Uint8Array.of(1), change.accountId, roleByte(change.role)]);
+      case 'remove': return frame([Uint8Array.of(2), change.accountId, Uint8Array.of(0)]);
+      case 'role': return frame([Uint8Array.of(3), change.accountId, roleByte(change.role)]);
+    }
+  }));
+}
+
+function toChanges(field: Bytes): MembershipChange[] {
+  return unframe(field).map((item): MembershipChange => {
+    const parts = unframe(item);
+    const accountId = at(parts, 1);
+    switch (at(parts, 0)[0]) {
+      case 1: return {kind: 'add', accountId, role: toRole(at(parts, 2))};
+      case 2: return {kind: 'remove', accountId};
+      case 3: return {kind: 'role', accountId, role: toRole(at(parts, 2))};
+      default: throw new RangeError('unknown membership change');
+    }
+  });
 }
 
 function proofField(proof: AccountProof | undefined): Bytes {
@@ -141,6 +168,20 @@ export class Verifier {
     return {
       accountId: at(parts, 0), deviceId: at(parts, 1), serial: toNumber(at(parts, 2)),
       notBefore: toNumber(at(parts, 3)), notAfter: toNumber(at(parts, 4)), keyId: at(parts, 5),
+    };
+  }
+
+  /**
+   * Reads a membership entry as a service does before appending it (section
+   * 8.5): who signed it, where it goes and its entry hash. The signature is
+   * verified by the members, not here.
+   */
+  async inspectMembershipEntry(entry: SignedEntry): Promise<MembershipEntryHeader> {
+    const parts = await this.run(Op.membershipInspect, [entry.encoded, entry.signature]);
+    return {
+      conversationId: at(parts, 0), seq: toNumber(at(parts, 1)), previous: at(parts, 2),
+      signer: {accountId: at(parts, 3), deviceId: at(parts, 4)}, time: toNumber(at(parts, 5)),
+      entryHash: at(parts, 6), changes: toChanges(at(parts, 7)),
     };
   }
 
@@ -324,6 +365,51 @@ export class MessagingClient extends Verifier {
       number(now),
     ]);
     return toNumber(at(parts, 0));
+  }
+
+  /**
+   * Signs the next entry of a conversation's membership chain, or its first
+   * entry when none is held: the first must add this account as an
+   * administrator. Nothing is stored; give the entry to the service, then
+   * pass it to `acceptMembership`.
+   */
+  async signMembership(conversationId: Bytes, changes: readonly MembershipChange[], now: number): Promise<SignedEntry> {
+    const parts = await this.run(Op.membershipSign, [conversationId, changesField(changes), number(now)]);
+    return {encoded: at(parts, 0), signature: at(parts, 1)};
+  }
+
+  /**
+   * Accepts entries of a conversation's chain, in order. When device lists
+   * must be fetched first, nothing is applied and the actions say which. A
+   * different entry at a position held rejects with status `rejected` and
+   * marks the conversation as forked.
+   */
+  async acceptMembership(conversationId: Bytes, entries: readonly SignedEntry[], now: number): Promise<MembershipAccepted> {
+    const parts = await this.run(Op.membershipAccept, [conversationId, entriesField(entries), number(now)]);
+    const accepted = {actions: toActions(at(parts, 2)), generation: toNumber(at(parts, 3))};
+    return toFlag(at(parts, 0)) ? {...accepted, seq: toNumber(at(parts, 1))} : accepted;
+  }
+
+  /** The chain held for a conversation, or nothing for a conversation without one. */
+  async membership(conversationId: Bytes): Promise<Membership | undefined> {
+    const parts = await this.run(Op.membership, [conversationId]);
+    if (!toFlag(at(parts, 0))) return undefined;
+    const members = unframe(at(parts, 4)).map(item => {
+      const fields = unframe(item);
+      return {accountId: at(fields, 0), role: toRole(at(fields, 1))};
+    });
+    return {seq: toNumber(at(parts, 1)), head: at(parts, 2), forked: toFlag(at(parts, 3)), members, former: unframe(at(parts, 5))};
+  }
+
+  /** Compares what a member says it holds (its `seq` and 16 bytes of its head) with the chain held. */
+  async observeMembership(conversationId: Bytes, seq: number, head: Bytes): Promise<MembershipObservation> {
+    const code = toNumber(at(await this.run(Op.membershipObserve, [conversationId, number(seq), head]), 0));
+    return code === 0 ? 'same' : code === 1 ? 'behind' : 'fork';
+  }
+
+  /** Drops the chain of a conversation this device no longer keeps. */
+  async forgetMembership(conversationId: Bytes): Promise<number> {
+    return toNumber(at(await this.run(Op.membershipForget, [conversationId]), 0));
   }
 
   /** The devices a message to these accounts goes to. */

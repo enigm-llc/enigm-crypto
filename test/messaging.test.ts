@@ -737,3 +737,61 @@ test('refresh anchors each update and resumes from the verified checkpoint', {sk
     close();
   }
 });
+
+test('a membership chain limits who a conversation is sent to, and a service can read its entries', {skip: skip || skipWasm}, async () => {
+  const wasm = new Envelopes(await wasmBridge(readFileSync(WASM)));
+  const {alice, bob, close} = await world('membership');
+  const group = new Uint8Array(16).fill(0xd1);
+  const outsider = new Uint8Array(16).fill(0x0e);
+  try {
+    assert.equal(await alice.client.membership(group), undefined);
+    const first = await alice.client.signMembership(group, [
+      {kind: 'add', accountId: alice.accountId, role: 'administrator'},
+      {kind: 'add', accountId: bob.accountId, role: 'member'},
+    ], NOW);
+    // What the service reads before appending it.
+    const header = await wasm.inspectMembershipEntry(first);
+    assert.deepEqual(header.conversationId, group);
+    assert.equal(header.seq, 0);
+    assert.deepEqual(header.previous, new Uint8Array(64));
+    assert.deepEqual(header.signer, alice.peer);
+    assert.equal(header.entryHash.length, 64);
+    assert.deepEqual(header.changes, [
+      {kind: 'add', accountId: alice.accountId, role: 'administrator'},
+      {kind: 'add', accountId: bob.accountId, role: 'member'},
+    ]);
+    await assert.rejects(wasm.inspectMembershipEntry({encoded: first.encoded, signature: first.signature.subarray(1)}), {status: 'input'});
+
+    assert.deepEqual(await alice.client.acceptMembership(group, [first], NOW), {seq: 0, actions: [], generation: (await alice.client.state()).generation});
+    assert.equal((await bob.client.acceptMembership(group, [first], NOW)).seq, 0);
+    const held = (await bob.client.membership(group))!;
+    assert.equal(held.seq, 0);
+    assert.deepEqual(held.head, header.entryHash);
+    assert.equal(held.forked, false);
+    assert.deepEqual(held.members, [{accountId: alice.accountId, role: 'administrator'}, {accountId: bob.accountId, role: 'member'}]);
+    assert.deepEqual(held.former, []);
+
+    // Nothing goes to an account outside the chain; Bob cannot add one.
+    await alice.client.prepareSession(bob.peer, NOW);
+    assert.equal((await alice.client.send(group, [alice.accountId, bob.accountId], text('members only'), NOW)).packets.length, 1);
+    await assert.rejects(alice.client.send(group, [alice.accountId, bob.accountId, outsider], text('leak'), NOW), {status: 'rejected'});
+    await assert.rejects(bob.client.signMembership(group, [{kind: 'add', accountId: outsider, role: 'member'}], NOW), {status: 'rejected'});
+
+    // Alice makes Bob an administrator; Bob compares what Alice says she holds.
+    const second = await alice.client.signMembership(group, [{kind: 'role', accountId: bob.accountId, role: 'administrator'}], NOW);
+    assert.equal((await wasm.inspectMembershipEntry(second)).seq, 1);
+    assert.equal((await alice.client.acceptMembership(group, [first, second], NOW)).seq, 1);
+    const aliceHead = (await alice.client.membership(group))!.head.subarray(0, 16);
+    assert.equal(await bob.client.observeMembership(group, 1, aliceHead), 'behind');
+    assert.equal((await bob.client.acceptMembership(group, [second], NOW)).seq, 1);
+    assert.equal(await bob.client.observeMembership(group, 1, aliceHead), 'same');
+    assert.equal(await bob.client.observeMembership(group, 1, new Uint8Array(16)), 'fork');
+    assert.equal((await bob.client.membership(group))!.forked, true);
+    await bob.client.prepareSession(alice.peer, NOW);
+    await assert.rejects(bob.client.send(group, [alice.accountId, bob.accountId], text('stopped'), NOW), {status: 'state'});
+    await bob.client.forgetMembership(group);
+    assert.equal(await bob.client.membership(group), undefined);
+  } finally {
+    close();
+  }
+});

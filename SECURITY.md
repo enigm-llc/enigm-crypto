@@ -10,8 +10,8 @@ share. Do not include production keys, user data or provider credentials.
 ## Supported versions
 
 No release is published to npm yet. `1.0.0` exists only as a GitHub release; its iOS JSI bridge
-accepted non-finite view bounds, so it is unsupported and must not be deployed. `1.0.1` was released on
-GitHub. `1.1.0` is the current release candidate. The development source has no production stability or support guarantee. After
+accepted non-finite view bounds, so it is unsupported and must not be deployed. `1.0.1` and `1.1.0`
+were released on GitHub. `1.2.0` is the current release candidate. The development source has no production stability or support guarantee. After
 publication, the latest final release is supported; older releases require an explicit support
 commitment.
 

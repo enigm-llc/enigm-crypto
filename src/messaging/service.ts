@@ -102,6 +102,25 @@ export class ServiceClient {
     return {...(setupKey ? {setupKey} : {}), ...(receiveKey ? {receiveKey} : {})};
   }
 
+  /**
+   * Appends an entry to a conversation's membership chain. The service
+   * refuses, with status 409, an entry that does not continue the last one it
+   * holds; fetch the chain, accept it and sign again.
+   */
+  async appendMembership(conversationId: Bytes, entry: SignedEntry): Promise<{seq: number}> {
+    const parts = await this.call('membership/append', [conversationId, entry.encoded, entry.signature]);
+    return {seq: toNumber(at(parts, 0))};
+  }
+
+  /** The entries of a conversation's chain from `fromSeq`; `count` limits how many (0 for all). */
+  async membershipEntries(conversationId: Bytes, fromSeq = 0, count = 0): Promise<SignedEntry[]> {
+    const parts = await this.call('membership/get', [conversationId, number(fromSeq), number(count)]);
+    return unframe(at(parts, 0)).map(item => {
+      const fields = unframe(item);
+      return {encoded: at(fields, 0), signature: at(fields, 1)};
+    });
+  }
+
   /** Stores the object of a message. `accounts` are the accounts it is for, as given to `send`. */
   async putObject(object: Bytes, accounts: readonly Bytes[] = []): Promise<{messageId: Bytes; contentHash: Bytes}> {
     const parts = await this.call('object/put', [object, frame(accounts)]);

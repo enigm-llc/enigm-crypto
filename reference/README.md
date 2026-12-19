@@ -12,10 +12,11 @@ to be wrong in the same way in both.
 Covered so far: framing and labels, key derivation, padding, message
 objects with key commitment, the key schedule of a session (setup
 derivation, epochs, message keys), the encodings of published keys and of
-the setup, packets, device list entries, history capsules, links and
-rotation, and attachment streams.
+the setup, packets, device list entries, membership entries of
+conversations, history capsules, links and rotation, and attachment streams.
 
-Not covered yet: key encapsulation, signatures, the rules of device lists,
+Not covered yet: key encapsulation, signatures, the rules of device lists
+and of membership chains,
 transparency and policy. The session functions take shared secrets and encoded
 structures as inputs.
 
