@@ -373,6 +373,9 @@ impl IdentityPoint for EdwardsPoint {
 }
 
 // ---- C ABI ---------------------------------------------------------------------------------
+//
+// For the applications. The messaging core is also built for WebAssembly, where nothing calls
+// these functions: their names are left out there, so that its module does not export them.
 
 /// # Safety
 /// `ptr` must be valid for `len` bytes (or `len == 0`).
@@ -409,14 +412,14 @@ fn guarded(operation: impl FnOnce() -> i32) -> i32 {
     catch_unwind(AssertUnwindSafe(operation)).unwrap_or(ERR_INTERNAL)
 }
 
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn enigm_crypto_abi_version() -> u32 {
     ABI_VERSION
 }
 
 /// # Safety
 /// `seed` 32 bytes; `out` writable for 1952 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_mldsa65_public_key(seed: *const u8, seed_len: usize, out: *mut u8) -> i32 {
     guarded(|| match ml_dsa65_public_key(unsafe { input(seed, seed_len) }) {
         Ok(value) => unsafe { write(out, ML_DSA65_PUBLIC_KEY, &value) },
@@ -426,7 +429,7 @@ pub unsafe extern "C" fn enigm_mldsa65_public_key(seed: *const u8, seed_len: usi
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for 3309 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn enigm_mldsa65_sign(
     seed: *const u8,
@@ -460,7 +463,7 @@ pub unsafe extern "C" fn enigm_mldsa65_sign(
 
 /// # Safety
 /// Each pointer valid for its length.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_mldsa65_verify(
     public_key: *const u8,
     public_key_len: usize,
@@ -490,7 +493,7 @@ pub unsafe extern "C" fn enigm_mldsa65_verify(
 
 /// # Safety
 /// `seed` 64 bytes; `out` writable for 1184 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_mlkem768_public_key(seed: *const u8, seed_len: usize, out: *mut u8) -> i32 {
     guarded(|| match ml_kem768_public_key(unsafe { input(seed, seed_len) }) {
         Ok(value) => unsafe { write(out, ML_KEM768_PUBLIC_KEY, &value) },
@@ -500,7 +503,7 @@ pub unsafe extern "C" fn enigm_mlkem768_public_key(seed: *const u8, seed_len: us
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for 1088 + 32 bytes (ciphertext ‖ secret).
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_mlkem768_encapsulate(
     public_key: *const u8,
     public_key_len: usize,
@@ -521,7 +524,7 @@ pub unsafe extern "C" fn enigm_mlkem768_encapsulate(
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for 32 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_mlkem768_decapsulate(
     seed: *const u8,
     seed_len: usize,
@@ -544,7 +547,7 @@ pub unsafe extern "C" fn enigm_mlkem768_decapsulate(
 
 /// # Safety
 /// Each pointer valid for its length.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_ed25519_verify(
     public_key: *const u8,
     public_key_len: usize,
@@ -568,28 +571,28 @@ pub unsafe extern "C" fn enigm_ed25519_verify(
 
 /// # Safety
 /// `data` valid for `len`; `out` writable for 32 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_sha256(data: *const u8, len: usize, out: *mut u8) -> i32 {
     guarded(|| unsafe { write(out, 32, &sha256(input(data, len))) })
 }
 
 /// # Safety
 /// `data` valid for `len`; `out` writable for 64 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_sha512(data: *const u8, len: usize, out: *mut u8) -> i32 {
     guarded(|| unsafe { write(out, 64, &sha512(input(data, len))) })
 }
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for 64 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_hmac_sha512(key: *const u8, key_len: usize, message: *const u8, message_len: usize, out: *mut u8) -> i32 {
     guarded(|| unsafe { write(out, 64, &hmac_sha512(input(key, key_len), input(message, message_len))) })
 }
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for `out_len` bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_hkdf_sha512(
     ikm: *const u8,
     ikm_len: usize,
@@ -608,7 +611,7 @@ pub unsafe extern "C" fn enigm_hkdf_sha512(
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for `plaintext_len + 16` bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn enigm_aes256gcm_encrypt(
     key: *const u8,
@@ -632,7 +635,7 @@ pub unsafe extern "C" fn enigm_aes256gcm_encrypt(
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for `ciphertext_len − 16` bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn enigm_aes256gcm_decrypt(
     key: *const u8,
@@ -659,7 +662,7 @@ pub unsafe extern "C" fn enigm_aes256gcm_decrypt(
 
 /// # Safety
 /// `secret` 32 bytes; `out` writable for 32 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_x25519_public_key(secret: *const u8, secret_len: usize, out: *mut u8) -> i32 {
     guarded(|| match x25519_public_key(unsafe { input(secret, secret_len) }) {
         Ok(value) => unsafe { write(out, 32, &value) },
@@ -669,7 +672,7 @@ pub unsafe extern "C" fn enigm_x25519_public_key(secret: *const u8, secret_len: 
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for 32 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_x25519(secret: *const u8, secret_len: usize, public_key: *const u8, public_key_len: usize, out: *mut u8) -> i32 {
     guarded(|| match x25519(unsafe { input(secret, secret_len) }, unsafe { input(public_key, public_key_len) }) {
         Ok(value) => unsafe { write(out, 32, &*value) },
@@ -679,7 +682,7 @@ pub unsafe extern "C" fn enigm_x25519(secret: *const u8, secret_len: usize, publ
 
 /// # Safety
 /// `seed` 32 bytes; `out` writable for 32 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_ed25519_public_key(seed: *const u8, seed_len: usize, out: *mut u8) -> i32 {
     guarded(|| match ed25519_public_key(unsafe { input(seed, seed_len) }) {
         Ok(value) => unsafe { write(out, 32, &value) },
@@ -689,7 +692,7 @@ pub unsafe extern "C" fn enigm_ed25519_public_key(seed: *const u8, seed_len: usi
 
 /// # Safety
 /// Each pointer valid for its length; `out` writable for 64 bytes.
-#[no_mangle]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn enigm_ed25519_sign(seed: *const u8, seed_len: usize, message: *const u8, message_len: usize, out: *mut u8) -> i32 {
     guarded(|| match ed25519_sign(unsafe { input(seed, seed_len) }, unsafe { input(message, message_len) }) {
         Ok(value) => unsafe { write(out, 64, &value) },

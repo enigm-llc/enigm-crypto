@@ -26,7 +26,7 @@ that only devices hold, and key transparency with witnesses.
 | Core: sessions, messages, history, device lists, policy, transparency, encrypted store | `core/` (Rust) | Implemented and tested on Linux |
 | Reference for test vectors | `reference/` (Python) | Agrees with the core byte for byte |
 | TypeScript layer | `src/messaging` | Tested against the core |
-| Verifying part for browsers and Node | WebAssembly build of `core/` | Tested in Node |
+| What needs no device, for browsers and Node | WebAssembly build of `core/` | Tested in Node |
 | iOS module | `ios/Ecpqai.mm`, `cpp/` | Built with Xcode 26; run in an app in the iOS simulator |
 | Android module | `android/`, `cpp/` | Built for four ABIs; run in an app on emulators |
 | Service side: log, checkpoints, witness answers, policy | `core/src/log.rs`, `LogOperator`, `PolicyAuthority` | Tested in Node through WebAssembly |

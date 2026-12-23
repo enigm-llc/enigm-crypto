@@ -224,10 +224,10 @@ npm run build:android-core     # Android libraries, needs ANDROID_NDK_HOME
 
 ### Without a device
 
-Operations 1 to 37 need no device and no store: verification, identities,
+Operations 1 to 38 need no device and no store: verification, identities,
 one-shot envelopes, and what a service and its administrators do (the log,
-checkpoints, witness answers, root keys and policies). Built with the feature `frodo` alone, the core contains
-only them and compiles to WebAssembly:
+checkpoints, witness answers, root keys and policies). Built with the feature
+`frodo` alone, the core contains only them and compiles to WebAssembly:
 
 ```sh
 npm run build:wasm-core        # wasm/ecpqai-verify.wasm, needs Clang
@@ -240,6 +240,14 @@ const core = new Envelopes(await wasmBridge(bytesOfTheWasmFile));
 const list = await core.verifyDeviceList(entries);
 const envelope = await core.seal(seeds, recipientIdentity, recipientKey, context, payload, Date.now(), random(204));
 ```
+
+The name of the file is that of its first use. It does more than verify:
+operations 7 to 12, 27, 30 and 31 work with a private key that the caller
+passes in. After them the module erases the blocks that it releases and a
+fixed region of its stack, which is not a guarantee that nothing is left, and
+the caller holds the key in JavaScript. A process that only has to verify
+should have no private key at hand, and an application uses the native core
+(section 14.2 of the specification).
 
 ### Talking to the service
 

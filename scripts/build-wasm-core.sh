@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build wasm/ecpqai-verify.wasm: the part of core/ that needs no device, for browsers and
-# Node: verification, identities and one-shot envelopes.
+# Node: verification, identities, one-shot envelopes, the log and policies.
 # Requires the pinned Rust toolchain with the wasm32-unknown-unknown target, and Clang to
 # compile the FrodoKEM reference code for that target.
 set -euo pipefail

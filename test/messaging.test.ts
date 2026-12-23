@@ -378,7 +378,7 @@ test('the native bridge maps results and statuses, and refuses to work without t
   }
 });
 
-// The verifying part as WebAssembly. Build it with
+// The part that needs no device, as WebAssembly. Build it with
 //   CC_wasm32_unknown_unknown=clang cargo build --release --no-default-features --features frodo --lib \
 //     --target wasm32-unknown-unknown --manifest-path core/Cargo.toml
 const WASM = join(import.meta.dirname, '..', 'core', 'target', 'wasm32-unknown-unknown', 'release', 'ecpqai_core.wasm');
@@ -423,6 +423,12 @@ test('the WebAssembly core verifies what the native core produced', {skip: skipW
     for (const bridge of [service.bridge, alice.bridge]) bridge.close();
     rmSync(directory, {recursive: true, force: true});
   }
+});
+
+test('the WebAssembly core exports its own interface only', {skip: skipWasm}, async () => {
+  const exported = WebAssembly.Module.exports(await WebAssembly.compile(readFileSync(WASM))).map(item => item.name);
+  // The FrodoKEM code calls the core by name for its randomness and for AES.
+  assert.deepEqual(exported.filter(name => !name.startsWith('ecpqai_frodo_')).sort(), ['ecpqai_alloc', 'ecpqai_free', 'ecpqai_verify', 'memory']);
 });
 
 test('one-shot envelopes work in WebAssembly and between the two cores', {skip: skipWasm}, async () => {

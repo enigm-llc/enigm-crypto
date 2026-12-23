@@ -9,9 +9,11 @@ interface Exports {
 }
 
 /**
- * The verifying part of the core as WebAssembly, for browsers and Node. It
- * checks signatures, device lists, policies, checkpoints and proofs; it has
- * no store and no sessions, and every other operation is refused.
+ * The operations of the core that need no device, as WebAssembly, for browsers
+ * and Node. Besides checking signatures, device lists, policies, checkpoints
+ * and proofs, it signs and opens envelopes with the private keys a caller
+ * passes to `Envelopes`, `LogOperator` and `PolicyAuthority`. It keeps no key,
+ * has no store and no sessions, and refuses every other operation.
  *
  * `source` is the content of `ecpqai-verify.wasm`, or a compiled module.
  */

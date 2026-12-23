@@ -16,6 +16,8 @@
   not a guarantee: registers, copies made by the system, what the caller holds and
   builds without optimisation are not covered. A thread that calls the C interface
   directly needs a stack of at least 2 MB.
+- The WebAssembly module exports only the interface of the core. The
+  documentation names the operations that take a private key.
 
 ## 1.2.0 — Release candidate
 
