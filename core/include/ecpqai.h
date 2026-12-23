@@ -5,7 +5,7 @@
  * strings, each preceded by its length as a 32-bit big-endian integer.
  * Numbers are eight bytes, big-endian; a flag is one byte, 0 or 1; a list is
  * such a framed list inside one field. The arguments and results of each
- * operation are described in docs/api.md.
+ * operation are described in docs/MESSAGING-API.md.
  *
  * A session may be shared between threads; calls on one session run one at a
  * time.
@@ -65,6 +65,7 @@ typedef struct ecpqai_session ecpqai_session;
 #define ECPQAI_OP_OBJECT_INSPECT 35
 #define ECPQAI_OP_LOG_NODE_HASH 36
 #define ECPQAI_OP_LOG_MAP_NODE 37
+#define ECPQAI_OP_MEMBERSHIP_INSPECT 38
 #define ECPQAI_OP_CREATE 100
 #define ECPQAI_OP_JOIN 101
 #define ECPQAI_OP_OPEN 102
@@ -88,6 +89,8 @@ typedef struct ecpqai_session ecpqai_session;
 #define ECPQAI_OP_LATE_CAPSULE 125
 #define ECPQAI_OP_FORGET 126
 #define ECPQAI_OP_RECEIVE_DELETED 127
+#define ECPQAI_OP_WAITING_SESSIONS 128
+#define ECPQAI_OP_RETRY_DETACHED 129
 #define ECPQAI_OP_LINK_CODE 130
 #define ECPQAI_OP_LINK_OFFER 131
 #define ECPQAI_OP_LINK_ACCEPT 132
@@ -112,6 +115,11 @@ typedef struct ecpqai_session ecpqai_session;
 #define ECPQAI_OP_PROVE_DEVICE 157
 #define ECPQAI_OP_FILE_ENCRYPT 160
 #define ECPQAI_OP_FILE_DECRYPT 161
+#define ECPQAI_OP_MEMBERSHIP_SIGN 170
+#define ECPQAI_OP_MEMBERSHIP_ACCEPT 171
+#define ECPQAI_OP_MEMBERSHIP 172
+#define ECPQAI_OP_MEMBERSHIP_OBSERVE 173
+#define ECPQAI_OP_MEMBERSHIP_FORGET 174
 
 ecpqai_session *ecpqai_session_new(void);
 void ecpqai_session_free(ecpqai_session *session);

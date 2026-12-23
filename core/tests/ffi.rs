@@ -91,6 +91,15 @@ fn a_processor_without_aes_instructions_gets_no_store() {
     unsafe { ecpqai_session_free(handle) };
 }
 
+/// The C header names every operation of the core, with the same number.
+#[test]
+fn the_header_names_every_operation() {
+    let header: Vec<_> = include_str!("../include/ecpqai.h").lines().filter_map(|line| line.strip_prefix("#define ECPQAI_OP_")?.split_once(' ')).collect();
+    let core: Vec<_> = include_str!("../src/api.rs").lines().filter_map(|line| line.strip_prefix("    pub const ")?.strip_suffix(';')?.split_once(": u16 = ")).collect();
+    assert!(core.contains(&("OPEN", "102")));
+    assert_eq!(header, core);
+}
+
 #[test]
 fn a_store_path_must_be_absolute_and_plain() {
     let directory = std::env::temp_dir().join(format!("ecpqai-ffi-path-{}", std::process::id()));

@@ -29,6 +29,8 @@
   `x86`. An application may still support older versions or build for 32-bit
   processors: there `nativeBridge()` throws, and the rest of the package works
   as before.
+- The C header names every operation of the core, with those of membership
+  chains and of waiting packets.
 
 ## 1.2.0 — Release candidate
 
