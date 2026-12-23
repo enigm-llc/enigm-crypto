@@ -28,13 +28,13 @@ that only devices hold, and key transparency with witnesses.
 | TypeScript layer | `src/messaging` | Tested against the core |
 | What needs no device, for browsers and Node | WebAssembly build of `core/` | Tested in Node |
 | iOS module | `ios/Ecpqai.mm`, `cpp/` | Built with Xcode 26; run in an app in the iOS simulator |
-| Android module | `android/`, `cpp/` | Built for four ABIs; run in an app on emulators |
+| Android module | `android/`, `cpp/` | Built for 64-bit ARM and for x86-64 emulators, from Android 10; run in an app on emulators |
 | Service side: log, checkpoints, witness answers, policy | `core/src/log.rs`, `LogOperator`, `PolicyAuthority` | Tested in Node through WebAssembly |
 | Client of a service, and the driver that runs the protocol for a device | `ServiceClient`, `MessagingDriver` | Tested against a service |
 | Root keys and policy from the command line | `tools/ceremony.mjs` | Tested |
 
-It has not been audited or run on physical phones, and nothing in the
-released package uses it yet. See [Messaging API](docs/MESSAGING-API.md).
+It has not been audited, nor run on a physical Android phone, and nothing in
+the released package uses it yet. See [Messaging API](docs/MESSAGING-API.md).
 
 ## Installation
 

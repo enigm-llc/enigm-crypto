@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Build libecpqai_core.so for each Android ABI into android/src/main/jniLibs/<abi>/.
+# Build libecpqai_core.so for each Android ABI into android/src/main/jniLibs/<abi>/: 64-bit ARM,
+# and x86-64 for emulators. Section 14 of docs/EC-PQAI.md supports Android 10 and later and needs
+# AES instructions, so there is no build for 32-bit processes.
 # A shared library keeps its Rust runtime and its SQLite private and exports only the C
 # interface, so it coexists with any other Rust library in the host app. Segments are aligned
 # for devices with 16 KB pages. Requires the Android NDK and the pinned toolchain with the
-# four Android targets.
+# two Android targets.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,7 +13,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # compiler, archiver, linker and the two link flags below are the only settings passed to it.
 source "${ROOT}/scripts/lib/isolated-cargo.sh"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
-API=24
+API=29
 if [ -z "${NDK}" ] || [ ! -d "${NDK}" ]; then
   echo "Set ANDROID_NDK_HOME to the NDK (27.1.12297006 is the version checked)." >&2
   exit 1
@@ -22,9 +24,7 @@ BIN="${NDK}/toolchains/llvm/prebuilt/${HOST}/bin"
 # ABI, Rust target, compiler prefix.
 ABIS=(
   "arm64-v8a aarch64-linux-android aarch64-linux-android"
-  "armeabi-v7a armv7-linux-androideabi armv7a-linux-androideabi"
   "x86_64 x86_64-linux-android x86_64-linux-android"
-  "x86 i686-linux-android i686-linux-android"
 )
 
 for entry in "${ABIS[@]}"; do

@@ -137,7 +137,7 @@ The release workflow builds each of them from the tagged commit with pinned Rust
 | `ios/EnigmCryptoNative.xcframework` | `ios-native` (macOS), after the shared JS→Rust vectors pass | `native/` |
 | `ios/EcpqaiCore.xcframework` | `ios-native` (macOS) | `core/` |
 | `wasm/ecpqai-verify.wasm` | `wasm-core` | `core/`, feature `frodo` |
-| `android/src/main/jniLibs/<abi>/libecpqai_core.so` (four ABIs) | `android-core`, NDK 27.1.12297006 | `core/` |
+| `android/src/main/jniLibs/<abi>/libecpqai_core.so` (arm64-v8a and x86_64) | `android-core`, NDK 27.1.12297006 | `core/` |
 
 The packing job downloads them and runs `release:check` with `ENIGM_REQUIRE_NATIVE_ARTIFACTS=1`,
 which refuses a tarball missing any file listed in `scripts/native-artifacts.mjs`, so the attested

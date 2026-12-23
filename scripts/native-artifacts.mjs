@@ -1,7 +1,7 @@
 // Native binaries a release tarball must carry. They are built by the release workflow (never
 // committed, never built on the installing machine): a package without one of them would fail to
 // link in the app, or fall back to building cryptographic code from source outside our provenance.
-export const ANDROID_ABIS = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'];
+export const ANDROID_ABIS = ['arm64-v8a', 'x86_64'];
 
 const framework = name => [
   `ios/${name}.xcframework/Info.plist`,

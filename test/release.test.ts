@@ -55,8 +55,8 @@ test('a release tarball must carry every native binary it declares', () => {
  for(const name of ['EnigmCryptoNative','EcpqaiCore']) for(const slice of ['ios-arm64','ios-arm64-simulator'])
   assert(REQUIRED_NATIVE_ARTIFACTS.includes(`ios/${name}.xcframework/${slice}/${name}.framework/${name}`));
  assert(REQUIRED_NATIVE_ARTIFACTS.includes('wasm/ecpqai-verify.wasm'));
- for(const abi of ['arm64-v8a','armeabi-v7a','x86_64','x86']) assert(REQUIRED_NATIVE_ARTIFACTS.includes(`android/src/main/jniLibs/${abi}/libecpqai_core.so`));
- assert.deepEqual(ANDROID_ABIS,['arm64-v8a','armeabi-v7a','x86_64','x86']);
+ for(const abi of ['arm64-v8a','x86_64']) assert(REQUIRED_NATIVE_ARTIFACTS.includes(`android/src/main/jniLibs/${abi}/libecpqai_core.so`));
+ assert.deepEqual(ANDROID_ABIS,['arm64-v8a','x86_64']);
  for(const file of REQUIRED_NATIVE_ARTIFACTS) {
   assert.deepEqual(missingNativeArtifacts(REQUIRED_NATIVE_ARTIFACTS.filter(item=>item!==file)),[file]);
   assert(metadata.files.some((root:string)=>file===root||file.startsWith(`${root}/`)),`not in package files: ${file}`);

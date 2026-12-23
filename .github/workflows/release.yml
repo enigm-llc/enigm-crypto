@@ -77,7 +77,7 @@ jobs:
           retention-days: 7
 
   android-core:
-    # Builds the EC-PQAI core for the four Android ABIs that ship in the tarball, with the NDK
+    # Builds the EC-PQAI core for the two Android ABIs that ship in the tarball, with the NDK
     # version the module is checked against.
     permissions:
       contents: read
@@ -90,7 +90,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+      - run: rustup toolchain install 1.99.0 --profile minimal --target aarch64-linux-android,x86_64-linux-android
       - name: Install the pinned NDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null

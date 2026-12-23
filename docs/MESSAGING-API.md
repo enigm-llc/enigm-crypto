@@ -31,6 +31,12 @@ core (Rust): sessions, messages, history, device lists, policy,
   store. A store that is behind that number was restored from a copy:
   `open` reports it, sending is refused, and `recoverFromRestore` says which
   sessions to create again.
+- **A supported device.** On a processor without AES instructions `create`,
+  `join` and `open` answer `unsupported`; on Android before version 10, or in
+  a 32-bit process, `nativeBridge()` throws. The core cannot tell a production
+  store from a test one, so it is the application that must not open the first
+  in a simulator, or with a core built without optimisation (section 14.2 of
+  the specification). The core that the package carries is optimised.
 - **The network.** The core produces and consumes bytes. Fetching device
   lists, keys, proofs, objects and packets, and uploading what a call
   returns, is the application's work.

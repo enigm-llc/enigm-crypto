@@ -23,6 +23,12 @@
   A custom `Bridge` that needs its `input` after that has to copy it.
 - `create`, `join` and `open` refuse a processor without AES instructions with
   the new status `unsupported` (7), as section 14.4 of `docs/EC-PQAI.md` asks.
+- On Android the EC-PQAI core runs where section 14.5 of `docs/EC-PQAI.md`
+  says: Android 10 or later, in a 64-bit process. The package carries it for
+  `arm64-v8a`, and for `x86_64` emulators, and no longer for `armeabi-v7a` and
+  `x86`. An application may still support older versions or build for 32-bit
+  processors: there `nativeBridge()` throws, and the rest of the package works
+  as before.
 
 ## 1.2.0 — Release candidate
 

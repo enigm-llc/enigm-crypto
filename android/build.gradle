@@ -6,9 +6,13 @@ def safeExtGet(name, fallback) {
   return rootProject.ext.has(name) ? rootProject.ext.get(name) : fallback
 }
 
+// The core is built for 64-bit ARM, and for x86-64 emulators. An application may build for
+// other architectures as well: messaging is not available there (see EcpqaiPackage.kt).
 def architectures() {
+  def core = ["arm64-v8a", "x86_64"]
   def value = rootProject.findProperty("reactNativeArchitectures")
-  return value ? value.split(",").collect { it.trim() } : ["armeabi-v7a", "arm64-v8a", "x86", "x86_64"]
+  def wanted = value ? value.split(",").collect { it.trim() } : core
+  return core.findAll { wanted.contains(it) }
 }
 
 apply plugin: "com.android.library"
@@ -34,9 +38,11 @@ android {
     }
   }
 
-  externalNativeBuild {
-    cmake {
-      path "CMakeLists.txt"
+  if (architectures()) {
+    externalNativeBuild {
+      cmake {
+        path "CMakeLists.txt"
+      }
     }
   }
 

@@ -108,6 +108,11 @@ and installs `globalThis.__ecpqai`; `nativeBridge()` in the library requests
 the `Ecpqai` module and wraps it. Unlike the primitive engine there is no
 JavaScript fallback: without the native core, messaging is refused.
 
+On Android it runs where section 14.5 of the specification says: Android 10
+or later, in a 64-bit process. An application may support older versions, or
+build for 32-bit processors as well: there `nativeBridge()` throws `failed`,
+and the rest of the package works as usual.
+
 The module needs the New Architecture. Bundlers that do not read the exports
 map of the package (Metro before 0.79 by default) resolve
 `@enigm/crypto/messaging` through `messaging/package.json`. The messaging
@@ -120,7 +125,7 @@ they were made, and answer on the JavaScript thread.
 | Platform | State |
 | --- | --- |
 | iOS | Built and checked on macOS with Xcode 26 and React Native 0.77: `scripts/build-ios-core.sh` produces `EcpqaiCore.xcframework` for device and simulator; `cpp/EcpqaiJsi.cpp` and `ios/Ecpqai.mm` compile without warnings; `scripts/test-jsi-binding.sh` runs the binding in Hermes with the address and undefined-behaviour sanitizers, in CI and before every release, including tearing the runtime down with calls in flight and refusing non-finite or fractional bounds; the tests of the core pass on macOS and inside the iOS simulator. A release build of a bare React Native 0.77 app with the pod linked ran `examples/react-native-check` in the iOS 18.6 simulator: session setup 5 ms, send 2 ms. A release build of the same app, React Native 0.77.3 with the pod linked through CocoaPods, ran `examples/react-native-check` (`check.js` and `state-check.js`) on an iPhone 17 Pro Max with iOS 27.2.1: session setup 2 ms, send under 1 ms; the device state checks (checkpoint anchored by the driver, a newer list reported by a deleted message and kept across a reopened store, remaining packets only to verified devices, a repeated removal) passed. |
-| Android | Built and run with React Native 0.77 (New Architecture, Hermes, NDK 27.1): `scripts/build-android-core.sh` builds `libecpqai_core.so` for arm64-v8a, armeabi-v7a, x86_64 and x86 into `android/src/main/jniLibs` (the release workflow builds them; packages carry them prebuilt), about 3 MB each, with segments aligned to 16 KB and only the C interface exported; the module in `android/` is autolinked and its `libecpqai.so` exports `JNI_OnLoad` alone. A release build of a bare app with the module ran `examples/react-native-check` on x86_64 emulators with Android 15 and with Android 16 and 16 KB pages: a service made of library calls, two accounts in two stores, a message from one to the other, a store reopened and a wrong storage key refused. Not done yet: a run on a physical arm64 phone. |
+| Android | Built and run with React Native 0.77 (New Architecture, Hermes, NDK 27.1): `scripts/build-android-core.sh` builds `libecpqai_core.so` for arm64-v8a, and for x86_64 emulators, into `android/src/main/jniLibs` (the release workflow builds them; packages carry them prebuilt), about 3 MB each, with segments aligned to 16 KB and only the C interface exported; the module in `android/` is autolinked and its `libecpqai.so` exports `JNI_OnLoad` alone. A release build of a bare app with the module ran `examples/react-native-check` on x86_64 emulators with Android 10, with Android 15 and with Android 16 and 16 KB pages: a service made of library calls, two accounts in two stores, a message from one to the other, a store reopened and a wrong storage key refused. The same app, built for four architectures, starts on Android 9 and in a 32-bit process, where the core is refused and the other protocols work, and gets `unsupported` on an emulated processor without AES instructions. Not done yet: a run on a physical arm64 phone. |
 
 Both platforms were also run against a service: `examples/react-native-check/service-check.js`
 on an Android 15 emulator and in an iOS 18.6 simulator at the same time, each with its own
