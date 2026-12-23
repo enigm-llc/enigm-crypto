@@ -10,6 +10,7 @@ use ecpqai_core::linking::{LinkCode, CODE_LIFETIME};
 use ecpqai_core::device::{Delivery, Peer};
 use ecpqai_core::devices::DeviceList;
 use ecpqai_core::message::{self, Content};
+use ecpqai_core::packet::{PAYLOAD_CONTENT_KEY, PAYLOAD_NONE};
 use ecpqai_core::policy::{self, LogKey, Policy, Signed, Witness, WITNESS_ED25519};
 use ecpqai_core::store::{Random, Store};
 use ecpqai_core::transparency::{self as kt, AccountProof, Ancestor, Hash, MapProof};
@@ -424,6 +425,60 @@ fn a_second_device_is_added_used_and_removed() {
     assert!(!alice.client.device().has_session(&tablet.peer()).unwrap());
     // Its published keys are no longer accepted either.
     assert!(alice.client.accept_keys(&tablet.peer(), Some((&setup_key.encoded, &setup_key.signature)), None, NOW).is_err());
+}
+
+#[test]
+fn nothing_a_removed_device_sends_is_accepted() {
+    let directory = Directory::new("removed-sends");
+    let (mut alice, mut bob, mut log) = connected(&directory);
+    let store = Store::open(&directory.0.join("tablet.db"), &STORAGE_KEY, 0, random(5000)).unwrap();
+    let (mut tablet, identity, _) = Client::join(store, &bob.account_id, random(5001), NOW).unwrap();
+    let from = tablet.peer();
+    let added = bob.client.add_device(from.device_id, &identity, NOW).unwrap();
+    bob.entries.push((added.encoded, added.signature));
+    log.record(&bob.list());
+    alice.sync(&log, NOW);
+    alice.client.accept_list(&bob.account_id, &bob.entries[1..], Some(&log.proof(&bob.account_id))).unwrap();
+
+    // The tablet writes to Alice while it is on the list.
+    tablet.accept_policy(&authority().policy, &authority().roots, NOW).unwrap();
+    tablet.accept_checkpoint(&log.note(NOW), &log.consistency_from(0), NOW).unwrap();
+    tablet.accept_list(&bob.account_id, &bob.entries, None).unwrap();
+    tablet.accept_list(&alice.account_id, &alice.entries, Some(&log.proof(&alice.account_id))).unwrap();
+    tablet.accept_keys(&alice.peer(), Some((&alice.setup_key.encoded, &alice.setup_key.signature)), Some((&alice.receive_key.encoded, &alice.receive_key.signature)), NOW).unwrap();
+    tablet.prepare_session(&alice.peer(), b"", NOW).unwrap();
+    let accounts = [alice.account_id.clone()];
+    let first = tablet.send(&CONVERSATION, &accounts, message::KEPT, &text(b"first"), NOW).unwrap();
+    let id = message_id(&first.object.bytes);
+    alice.client.receive(&Delivery { from: &from, conversation_id: &CONVERSATION, message_id: &id, content_hash: &first.object.content_hash, packet: &first.packets[0].1 }, true, NOW).unwrap();
+
+    let removed = bob.client.remove_device(from.device_id, NOW).unwrap();
+    alice.client.accept_list(&bob.account_id, &[(removed.encoded, removed.signature)], None).unwrap();
+
+    // The tablet still has its session, but Alice listens to it no more, whatever the packet is.
+    let second = tablet.send(&CONVERSATION, &accounts, message::KEPT, &text(b"second"), NOW).unwrap();
+    let (id, hash, packet) = (message_id(&second.object.bytes), &second.object.content_hash, &second.packets[0].1);
+    assert_eq!(alice.client.receive(&Delivery { from: &from, conversation_id: &CONVERSATION, message_id: &id, content_hash: hash, packet }, true, NOW).err(), Some(Error::Rejected));
+    assert_eq!(alice.client.receive_deleted(&from, hash, packet, true, NOW).err(), Some(Error::Rejected));
+    let (detached, _) = tablet.device().send_detached(&alice.peer(), PAYLOAD_NONE, &[], None).unwrap();
+    assert_eq!(alice.client.receive_detached(&from, &detached, NOW).err(), Some(Error::Rejected));
+}
+
+#[test]
+fn a_packet_without_a_message_carries_only_its_own_payloads() {
+    let directory = Directory::new("detached-payloads");
+    let (mut alice, mut bob, _log) = connected(&directory);
+    let mut detached = |payload_type: u8, data: &[u8]| {
+        let (packet, _) = alice.client.device().send_detached(&bob.peer(), payload_type, data, None).unwrap();
+        bob.client.receive_detached(&alice.peer(), &packet, NOW).map(|(notice, _)| notice)
+    };
+    assert_eq!(detached(PAYLOAD_NONE, &[]), Ok(Notice::Nothing));
+    // The key of a message, a type that does not exist, and an empty payload that is not empty.
+    assert_eq!(detached(PAYLOAD_CONTENT_KEY, &[0; 33]), Err(Error::Rejected));
+    assert_eq!(detached(4, &[]), Err(Error::Rejected));
+    assert_eq!(detached(PAYLOAD_NONE, &[0]), Err(Error::Rejected));
+    // What was refused has not disturbed the session.
+    assert_eq!(detached(PAYLOAD_NONE, &[]), Ok(Notice::Nothing));
 }
 
 /// Bob's device signed two different second entries: one is what Bob holds, the other is what

@@ -2,9 +2,9 @@
 
 use ecpqai_core::keys::{Owner, ReceiveKey, ReceivePrivateKey, SetupKey, SetupPrivateKey};
 use ecpqai_core::message::{self, Content, Outline, Recipient};
-use ecpqai_core::packet::Packet;
+use ecpqai_core::packet::{Packet, PAYLOAD_CONTENT_KEY, PAYLOAD_CONTROL, PAYLOAD_HISTORY_KEY, PAYLOAD_NONE};
 use ecpqai_core::receiving::{PrivateKeys, Receiver};
-use ecpqai_core::sending::Sender;
+use ecpqai_core::sending::{Outgoing, Sender};
 use ecpqai_core::setup::{self, Claims, Device, Own, Randomness};
 use ecpqai_core::{signature, Error};
 use zeroize::Zeroizing;
@@ -96,6 +96,24 @@ fn every_recipient_opens_the_same_object() {
     let (object, packets) = send(&mut peers, &expected, b"again", &[8; 32]);
     assert_eq!(receive(&mut peers[0], &packets[1], &object.content_hash).err(), Some(Error::Rejected));
     assert!(receive(&mut peers[0], &packets[0], &object.content_hash).is_ok());
+}
+
+#[test]
+fn the_packet_of_a_message_carries_a_content_key_and_nothing_else() {
+    let mut peers = vec![peer(1)];
+    let (object, _) = send(&mut peers, &outline(message::KEPT), b"hello", &[7; 32]);
+    let mut key = vec![message::KEPT];
+    key.extend([7; 32]);
+    let mut received = |payload_type: u8, data: &[u8]| {
+        let peer = &mut peers[0];
+        let packet = peer.sender.packet(&Outgoing { content_hash: Some(&object.content_hash), recipient_device_id: &peer.device_id, state: None, payload_type, data, nonce: [9; 12] }).unwrap();
+        receive(peer, &packet, &object.content_hash).map(|key| key.retention)
+    };
+    assert_eq!(received(PAYLOAD_CONTENT_KEY, &key), Ok(message::KEPT));
+    for other in [PAYLOAD_NONE, PAYLOAD_HISTORY_KEY, PAYLOAD_CONTROL, 4] {
+        assert_eq!(received(other, &key), Err(Error::Rejected), "payload type {other}");
+    }
+    assert_eq!(received(PAYLOAD_CONTENT_KEY, &key[..32]), Err(Error::Rejected));
 }
 
 #[test]
