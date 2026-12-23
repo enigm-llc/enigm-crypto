@@ -378,6 +378,42 @@ test('the native bridge maps results and statuses, and refuses to work without t
   }
 });
 
+test('a request is cleared once the core has answered', async () => {
+  const requests: Bytes[] = [];
+  let answer = (): Promise<Bytes> => Promise.resolve(frame([new Uint8Array(32), new Uint8Array(32), new Uint8Array(32)]));
+  const bridge: Bridge = {
+    call(_operation: number, input: Bytes) {
+      assert(input.includes(7));
+      requests.push(input);
+      return answer();
+    },
+  };
+  const secret = new Uint8Array(160).fill(7);
+  const cleared = () => requests.length > 0 && requests.splice(0).every(request => request.length > 160 && !request.includes(7));
+  // Each of the classes that call the core, with a key among the fields.
+  await new Envelopes(bridge).sign(secret, 'purpose', utf8('message'), new Uint8Array(32));
+  assert(cleared());
+  await new LogOperator(bridge).signCheckpoint(secret, 'keys.example/v1', 1, new Uint8Array(32), new Uint8Array(32));
+  assert(cleared());
+  await new PolicyAuthority(bridge).rootPublicKey(secret);
+  assert(cleared());
+  await new MessagingClient(bridge).decryptFile(secret, {header: new Uint8Array(1), commitment: new Uint8Array(1), chunks: [], chunkList: new Uint8Array(1), fileHash: new Uint8Array(1)});
+  assert(cleared());
+  // Also when the core refuses, or the bridge fails before asking it.
+  answer = () => Promise.reject(new EcPqaiError('rejected'));
+  await assert.rejects(new PolicyAuthority(bridge).rootPublicKey(secret), {status: 'rejected'});
+  assert(cleared());
+  answer = () => { throw new EcPqaiError('failed'); };
+  await assert.rejects(new PolicyAuthority(bridge).rootPublicKey(secret), {status: 'failed'});
+  assert(cleared());
+  // The key itself belongs to the caller.
+  assert(secret.every(byte => byte === 7));
+
+  // A bridge may hand the request over to a worker.
+  const worker: Bridge = {call: (_operation, input) => Promise.resolve(structuredClone(input, {transfer: [input.buffer]}))};
+  await new PolicyAuthority(worker).rootPublicKey(secret);
+});
+
 // The part that needs no device, as WebAssembly. Build it with
 //   CC_wasm32_unknown_unknown=clang cargo build --release --no-default-features --features frodo --lib \
 //     --target wasm32-unknown-unknown --manifest-path core/Cargo.toml

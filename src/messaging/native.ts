@@ -39,11 +39,11 @@ function requestBinding(host: Host): unknown {
 
 /**
  * The core linked into the application. There is no JavaScript fallback:
- * messaging without the native core is refused rather than run with keys in
- * the JavaScript heap.
+ * messaging without the native core is refused. The storage key and the device
+ * secret that the application passes to it do go through JavaScript.
  */
 export interface NativeBridge extends Bridge {
-  /** Releases the session and erases its keys from memory. */
+  /** Releases the session. The core drops the keys it holds; copies of the caller stay. */
   close(): void;
 }
 

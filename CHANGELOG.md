@@ -18,6 +18,9 @@
   directly needs a stack of at least 2 MB.
 - The WebAssembly module exports only the interface of the core. The
   documentation names the operations that take a private key.
+- The TypeScript layer clears its own buffer of each request to the EC-PQAI core
+  once it has been answered. The arguments and other copies belong to the caller.
+  A custom `Bridge` that needs its `input` after that has to copy it.
 
 ## 1.2.0 — Release candidate
 

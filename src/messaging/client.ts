@@ -1,4 +1,4 @@
-import type {Bridge} from './bridge.js';
+import {run, type Bridge} from './bridge.js';
 import type {
   AccountProof, Action, Checkpoint, Content, Created, Delivery, EncryptedFile, HistoryRotation, Joined,
   ListChange, Maintenance, Membership, MembershipAccepted, MembershipChange, MembershipEntryHeader,
@@ -120,8 +120,8 @@ function withOptional<T extends object, K extends string>(value: T, key: K, opti
 export class Verifier {
   constructor(protected readonly bridge: Bridge) {}
 
-  protected async run(operation: number, fields: readonly Bytes[]): Promise<Bytes[]> {
-    return unframe(await this.bridge.call(operation, frame(fields)));
+  protected run(operation: number, fields: readonly Bytes[]): Promise<Bytes[]> {
+    return run(this.bridge, operation, fields);
   }
 
   async identityKeyId(identityPublicKey: Bytes): Promise<Bytes> {
@@ -304,7 +304,7 @@ export class MessagingClient extends Verifier {
     return {client, opened: {restored: toFlag(at(parts, 0)), generation: toNumber(at(parts, 1))}};
   }
 
-  /** Closes the store and erases keys from memory. */
+  /** Closes the store. The core drops the keys it holds; copies of the caller stay. */
   async lock(): Promise<void> {
     await this.run(Op.close, []);
   }

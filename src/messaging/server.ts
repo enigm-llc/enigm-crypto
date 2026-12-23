@@ -1,4 +1,4 @@
-import type {Bridge} from './bridge.js';
+import {run, type Bridge} from './bridge.js';
 import type {AccountProof} from './types.js';
 import {type Bytes, Op, chunks, concat, frame, fromUtf8, number, toNumber, unframe, utf8} from './wire.js';
 
@@ -59,8 +59,8 @@ export interface AccountEntry {
 export class LogOperator {
   constructor(private readonly bridge: Bridge) {}
 
-  private async run(operation: number, fields: readonly Bytes[]): Promise<Bytes[]> {
-    return unframe(await this.bridge.call(operation, frame(fields)));
+  private run(operation: number, fields: readonly Bytes[]): Promise<Bytes[]> {
+    return run(this.bridge, operation, fields);
   }
 
   /** The key of an account in the map, the event that goes in the leaf, and the map value. */
@@ -174,8 +174,8 @@ export class LogOperator {
 export class PolicyAuthority {
   constructor(private readonly bridge: Bridge) {}
 
-  private async run(operation: number, fields: readonly Bytes[]): Promise<Bytes[]> {
-    return unframe(await this.bridge.call(operation, frame(fields)));
+  private run(operation: number, fields: readonly Bytes[]): Promise<Bytes[]> {
+    return run(this.bridge, operation, fields);
   }
 
   /** The public key that is compiled into clients. */
