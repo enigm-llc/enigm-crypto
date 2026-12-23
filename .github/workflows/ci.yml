@@ -137,7 +137,8 @@ jobs:
       - run: cargo +1.99.0 test --manifest-path core/Cargo.toml --release --locked
       - name: No store on a processor without AES instructions
         env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu qemu64
+          # AES is all it lacks: the libraries of the system may need a recent processor.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu max,-aes
         run: cargo +1.99.0 test --manifest-path core/Cargo.toml --release --locked --test ffi -- --ignored without_aes
       - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --example bridge
       - name: WebAssembly core (the release build script)

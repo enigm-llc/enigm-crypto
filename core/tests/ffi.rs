@@ -71,7 +71,7 @@ fn a_session_is_created_used_and_released() {
 }
 
 /// Section 14.4 leaves out a processor without AES instructions. Run this on one:
-/// `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64 -cpu qemu64" cargo test --release
+/// `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64 -cpu max,-aes" cargo test --release
 /// --test ffi -- --ignored without_aes`.
 #[test]
 #[ignore = "needs a processor without AES instructions"]
