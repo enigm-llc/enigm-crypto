@@ -1847,12 +1847,12 @@ An implementation is tested against:
   bound, every version and suite check;
 - state-machine traces: loss, reordering, repetition, restored state,
   session replacement, rotation races, removal during delivery;
-- a symbolic model of setup, steps, messages, linking, history rotation
-  and device lists, with lemmas for secrecy, authentication, agreement on
-  identities, forward secrecy and recovery after compromise. Models of
-  these six parts exist and their lemmas verify; removal of a device, eras,
-  transparency, the checks between peers and membership chains (section
-  8.7) are not modelled yet;
+- a symbolic model of setup, steps, messages, linking, history rotation,
+  device lists, removal of a device and transparency, with lemmas for
+  secrecy, authentication, agreement on identities, forward secrecy and
+  recovery after compromise. Models of these eight parts exist and their
+  lemmas verify; eras, the checks between peers and membership chains
+  (section 8.7) are not modelled yet;
 - migration drills in a laboratory: an algorithm declared unsafe, a forged
   policy, an attempted downgrade, old clients, devices offline during a
   migration.

@@ -169,7 +169,7 @@ export class LogOperator {
 
 /**
  * Root keys and policies. A root key is 160 secret bytes kept offline; each
- * holder signs the same policy bytes, and two signatures make it valid.
+ * holder signs the same policy bytes, and three signatures of the five make it valid.
  */
 export class PolicyAuthority {
   constructor(private readonly bridge: Bridge) {}
@@ -200,7 +200,7 @@ export class PolicyAuthority {
     return at(await this.run(Op.rootSignPolicy, [seeds, policy, randomness]), 0);
   }
 
-  /** The policy with its signatures, as clients receive it. `root` is the position of the key among the four. */
+  /** The policy with its signatures, as clients receive it. `root` is the position of the key among the five. */
   async assemble(policy: Bytes, signatures: readonly {root: number; signature: Bytes}[]): Promise<Bytes> {
     return at(await this.run(Op.policyAssemble, [policy, frame(signatures.map(item => frame([number(item.root), item.signature])))]), 0);
   }

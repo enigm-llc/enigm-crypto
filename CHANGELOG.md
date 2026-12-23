@@ -6,6 +6,8 @@
   equation, and no R of small order, in the verifiers of hybrid signatures and
   of witness cosignatures. The verifier of the other protocols does not change.
   Sections 12.2 and 12.3 now name the rule for cosignatures.
+- Section 17 of `docs/EC-PQAI.md` says which parts have a symbolic model:
+  removal of a device and transparency have one.
 
 ## 1.2.0 — Release candidate
 
