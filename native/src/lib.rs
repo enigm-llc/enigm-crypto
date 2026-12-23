@@ -164,26 +164,19 @@ fn decode_point_strict(bytes: &[u8; 32]) -> Option<EdwardsPoint> {
     Some(point)
 }
 
-/// Ed25519 verification with exactly the @noble `ed25519.verify(sig, msg, pk, { zip215: false })`
-/// rule: canonical A and R, S < ℓ, small-order A rejected (small-order R allowed), and the
-/// cofactored equation [8](R + kA − SB) = 𝒪 with k = SHA-512(R ‖ A ‖ M) mod ℓ.
-pub fn ed25519_verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    let (Ok(public_key), Ok(signature)) = (<[u8; 32]>::try_from(public_key), <[u8; 64]>::try_from(signature)) else {
-        return false;
-    };
+/// What an Ed25519 verification compares: R, and the difference R + kA − SB with
+/// k = SHA-512(R ‖ A ‖ M) mod ℓ. `None` unless A and R are canonical, S < ℓ and A is not of
+/// small order.
+fn ed25519_difference(public_key: &[u8], message: &[u8], signature: &[u8]) -> Option<(EdwardsPoint, EdwardsPoint)> {
+    let public_key: [u8; 32] = public_key.try_into().ok()?;
+    let signature: [u8; 64] = signature.try_into().ok()?;
     let r_bytes: [u8; 32] = signature[..32].try_into().expect("32 bytes");
     let s_bytes: [u8; 32] = signature[32..].try_into().expect("32 bytes");
-    let Some(a) = decode_point_strict(&public_key) else {
-        return false;
-    };
-    let Some(r) = decode_point_strict(&r_bytes) else {
-        return false;
-    };
-    let Some(s) = Option::<Scalar>::from(Scalar::from_canonical_bytes(s_bytes)) else {
-        return false;
-    };
+    let a = decode_point_strict(&public_key)?;
+    let r = decode_point_strict(&r_bytes)?;
+    let s = Option::<Scalar>::from(Scalar::from_canonical_bytes(s_bytes))?;
     if a.is_small_order() {
-        return false;
+        return None;
     }
     let mut hash = Sha512::new();
     hash.update(r_bytes);
@@ -192,8 +185,21 @@ pub fn ed25519_verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> bo
     let digest: [u8; 64] = hash.finalize().into();
     let k = Scalar::from_bytes_mod_order_wide(&digest);
     // kA − SB computed as kA + (−S)B in variable time (all inputs are public).
-    let k_a_minus_s_b = EdwardsPoint::vartime_double_scalar_mul_basepoint(&k, &a, &(-s));
-    (r + k_a_minus_s_b).mul_by_cofactor().is_identity_point()
+    Some((r, r + EdwardsPoint::vartime_double_scalar_mul_basepoint(&k, &a, &(-s))))
+}
+
+/// Ed25519 verification with exactly the @noble `ed25519.verify(sig, msg, pk, { zip215: false })`
+/// rule: canonical A and R, S < ℓ, small-order A rejected (small-order R allowed), and the
+/// cofactored equation [8](R + kA − SB) = 𝒪.
+pub fn ed25519_verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    ed25519_difference(public_key, message, signature).is_some_and(|(_, difference)| difference.mul_by_cofactor().is_identity_point())
+}
+
+/// Ed25519 verification with the rule of EC-PQAI section 3.1: as `ed25519_verify`, but a
+/// small-order R is rejected and the equation is the cofactorless R + kA − SB = 𝒪. Every
+/// signature accepted here is accepted by `ed25519_verify`.
+pub fn ed25519_verify_cofactorless(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    ed25519_difference(public_key, message, signature).is_some_and(|(r, difference)| !r.is_small_order() && difference.is_identity_point())
 }
 
 // ---- SHA-2, HMAC, HKDF, AES-GCM ------------------------------------------------------------

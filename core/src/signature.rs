@@ -84,7 +84,7 @@ pub fn verify(public_key: &[u8], purpose: &[u8], message: &[u8], signature: &[u8
     let Some(ml_signature) = Signature::<MlDsa87>::decode(&encoded_signature) else {
         return false;
     };
-    let ed_ok = enigm_crypto_native::ed25519_verify(ed_key, &t, ed_sig);
+    let ed_ok = enigm_crypto_native::ed25519_verify_cofactorless(ed_key, &t, ed_sig);
     let ml_ok = VerifyingKey::<MlDsa87>::decode(&encoded_key).verify_with_context(&t, CONTEXT, &ml_signature);
     ed_ok & ml_ok
 }

@@ -1310,6 +1310,11 @@ origin and whose key identifier is computed, as for any note key, with the
 signature type `0xff || "EC-PQAI v1 checkpoint"` and the log's identity key.
 Its value is the hybrid signature over the note text.
 
+An Ed25519 cosignature is verified with the rule of section 3.1. RFC 8032,
+which the C2SP documents refer to, allows either equation and says nothing
+about points of small order; a signature made as it describes satisfies the
+rule.
+
 Checkpoints have no extension lines; a note with one is rejected, because
 ML-DSA-44 cosignatures do not cover them. Signature lines of keys that the
 policy does not name are ignored. A cosignature of a key the policy names
@@ -1330,7 +1335,7 @@ that leaf's `map_root`.
 
 A client accepts it if the log signature verifies, a quorum of the witness
 operators named in the policy (section 13.3) have cosigned within the last
-24 hours, the checkpoint
+24 hours, with cosignatures that verify as section 12.2 says, the checkpoint
 is consistent with the last one the client accepted, and the map value
 matches the device list it was given. Clients store the last checkpoint and
 never accept a smaller tree or a different root for the same size.

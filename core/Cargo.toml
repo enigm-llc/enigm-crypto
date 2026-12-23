@@ -43,6 +43,7 @@ cc = "1"
 [dev-dependencies]
 serde_json = "=1.0.157"
 aes = { version = "=0.9.1", default-features = false }
+curve25519-dalek = { version = "=5.1.0", default-features = false }
 zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
 rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
 

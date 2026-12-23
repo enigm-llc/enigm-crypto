@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Verify Ed25519 as section 3.1 of `docs/EC-PQAI.md` says: the cofactorless
+  equation, and no R of small order, in the verifiers of hybrid signatures and
+  of witness cosignatures. The verifier of the other protocols does not change.
+  Sections 12.2 and 12.3 now name the rule for cosignatures.
+
 ## 1.2.0 — Release candidate
 
 - Specify and implement membership chains of conversations (`docs/EC-PQAI.md`

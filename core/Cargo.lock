@@ -204,6 +204,7 @@ dependencies = [
  "aes",
  "aes-gcm",
  "cc",
+ "curve25519-dalek",
  "der",
  "enigm-crypto-native",
  "getrandom",

@@ -5,6 +5,9 @@ import {createHash, createPrivateKey, createPublicKey, sign as signEd25519} from
 import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {ED25519_TORSION_SUBGROUP, ed25519} from '@noble/curves/ed25519.js';
+import {bytesToNumberLE} from '@noble/curves/utils.js';
+import {sha512} from '@noble/hashes/sha2.js';
 import {
   EcPqaiError, MessagingDriver, ServiceClient, Envelopes, LogOperator, MessagingClient, PolicyAuthority, SERVICE_PROOF_PURPOSE, Verifier, frame, unframe, wasmBridge, type AccountProof, type Bridge, type Bytes,
   type Created, type Peer, type Published, type Sent,
@@ -463,6 +466,35 @@ test('one-shot envelopes work in WebAssembly and between the two cores', {skip: 
     const signature = await browser.sign(aliceSeeds, 'profile', utf8('statement'), random(32));
     assert.equal(await native.verifySignature(aliceIdentity, 'profile', utf8('statement'), signature), true);
     assert.equal(await native.verifySignature(aliceIdentity, 'other', utf8('statement'), signature), false);
+  } finally {
+    nativeBridge.close();
+  }
+});
+
+test('both cores verify Ed25519 with the rule of section 3.1', {skip: skipWasm}, async () => {
+  const nativeBridge = new ProcessBridge();
+  try {
+    const cores = [new Envelopes(await wasmBridge(readFileSync(WASM))), new Envelopes(nativeBridge)];
+    const seeds = new Uint8Array(64).fill(3);
+    const message = utf8('message');
+    const identity = await cores[0]!.identityPublicKey(seeds);
+    const signature = await cores[0]!.sign(seeds, 'purpose', message, new Uint8Array(32));
+    const signed = frame([utf8('EC-PQAI v1 signature'), Uint8Array.of(0, 1), utf8('purpose'), sha512(message)]);
+    const {scalar, pointBytes} = ed25519.utils.getExtendedPublicKey(seeds.subarray(0, 32));
+    const {Fn, BASE} = ed25519.Point;
+
+    // The holder of the key signs with R = nonce·B + torsion. The cofactored equation holds for
+    // all of these; section 3.1 accepts only the ordinary one, without torsion or a small R.
+    for (const nonce of [5n, 0n]) {
+      for (const encoded of ED25519_TORSION_SUBGROUP) {
+        const torsion = ed25519.Point.fromHex(encoded);
+        const r = BASE.multiplyUnsafe(nonce).add(torsion).toBytes();
+        const k = Fn.create(bytesToNumberLE(sha512(Buffer.concat([r, pointBytes, signed]))));
+        const changed = new Uint8Array(Buffer.concat([r, Fn.toBytes(Fn.create(nonce + k * scalar)), signature.subarray(64)]));
+        const ordinary = nonce !== 0n && torsion.is0();
+        for (const core of cores) assert.equal(await core.verifySignature(identity, 'purpose', message, changed), ordinary);
+      }
+    }
   } finally {
     nativeBridge.close();
   }

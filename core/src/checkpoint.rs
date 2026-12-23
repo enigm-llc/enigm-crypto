@@ -188,7 +188,7 @@ pub fn cosigned_text(seconds: u64, checkpoint: &Checkpoint) -> Vec<u8> {
 fn cosignature(name: &str, signature_type: u8, key: &[u8], bytes: &[u8], checkpoint: &Checkpoint) -> Result<u64> {
     let (seconds, value) = timestamp(bytes)?;
     let valid = match signature_type {
-        WITNESS_ED25519 => enigm_crypto_native::ed25519_verify(key, &cosigned_text(seconds, checkpoint), value),
+        WITNESS_ED25519 => enigm_crypto_native::ed25519_verify_cofactorless(key, &cosigned_text(seconds, checkpoint), value),
         WITNESS_ML_DSA_44 => {
             if key.len() != ML_DSA_44_PUBLIC_KEY || value.len() != ML_DSA_44_SIGNATURE {
                 return Err(Error::Rejected);
