@@ -35,7 +35,7 @@ use crate::{
     files,
     linking::LinkCode,
     message::Content,
-    random,
+    primitives, random,
     store::Store,
 };
 
@@ -147,6 +147,7 @@ pub fn status(error: Error) -> u8 {
         Error::Waiting => 4,
         Error::State => 5,
         Error::Storage => 6,
+        Error::Unsupported => 7,
     }
 }
 
@@ -404,8 +405,12 @@ fn store_path(bytes: &[u8]) -> Result<&Path> {
     Ok(path)
 }
 
+/// Every device passes through here. One that would compute AES in software gets no store.
 #[cfg(feature = "messaging")]
 fn open_store(arguments: &Arguments) -> Result<Store> {
+    if !primitives::has_aes_instructions() {
+        return Err(Error::Unsupported);
+    }
     let path = store_path(arguments.bytes(0))?;
     let key: [u8; 32] = arguments.array(1)?;
     if arguments.bytes(3).len() < 32 {

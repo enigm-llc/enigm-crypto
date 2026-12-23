@@ -368,8 +368,9 @@ test('the native bridge maps results and statuses, and refuses to work without t
     const bridge = nativeBridge();
     assert.deepEqual(await bridge.call(1, Uint8Array.of(1, 2, 3)), Uint8Array.of(3, 2, 1));
     await assert.rejects(bridge.call(4, new Uint8Array()), {status: 'waiting'});
+    await assert.rejects(bridge.call(7, new Uint8Array()), {status: 'unsupported'});
     await assert.rejects(bridge.call(-1, new Uint8Array()), {status: 'failed'});
-    assert.deepEqual(calls, [7, 1, 7, 4, 7, -1]);
+    assert.deepEqual(calls, [7, 1, 7, 4, 7, 7, 7, -1]);
     bridge.close();
     assert.equal(closed, 7);
     await assert.rejects(bridge.call(1, new Uint8Array()), {status: 'state'});

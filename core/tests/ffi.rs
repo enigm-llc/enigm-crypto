@@ -70,6 +70,27 @@ fn a_session_is_created_used_and_released() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// Section 14.4 leaves out a processor without AES instructions. Run this on one:
+/// `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64 -cpu qemu64" cargo test --release
+/// --test ffi -- --ignored without_aes`.
+#[test]
+#[ignore = "needs a processor without AES instructions"]
+fn a_processor_without_aes_instructions_gets_no_store() {
+    let path = std::env::temp_dir().join(format!("ecpqai-ffi-aes-{}.db", std::process::id()));
+    let name = path.to_str().unwrap().as_bytes();
+    let (key, secret, account) = ([7u8; 32], [8u8; 32], [9u8; 16]);
+    let now = 1_800_000_000_000u64.to_be_bytes();
+    let zero = 0u64.to_be_bytes();
+    let handle = ecpqai_session_new();
+    assert_eq!(call(handle, op::CREATE, &[name, &key, &zero, &secret, &account, &now, &zero, &[0; 64]]).err(), Some(7));
+    assert_eq!(call(handle, op::JOIN, &[name, &key, &zero, &secret, &account, &now]).err(), Some(7));
+    assert_eq!(call(handle, op::OPEN, &[name, &key, &zero, &secret, &account, &[0; 16]]).err(), Some(7));
+    assert!(!path.exists());
+    // What needs no device still works, as in a service.
+    assert_eq!(call(handle, op::IDENTITY_PUBLIC_KEY, &[&[3; 64]]).unwrap()[0].len(), 2624);
+    unsafe { ecpqai_session_free(handle) };
+}
+
 #[test]
 fn a_store_path_must_be_absolute_and_plain() {
     let directory = std::env::temp_dir().join(format!("ecpqai-ffi-path-{}", std::process::id()));

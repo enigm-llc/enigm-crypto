@@ -77,6 +77,8 @@ pub enum Error {
     State,
     /// The database could not be read or written.
     Storage,
+    /// The processor has no AES instructions (section 14.4).
+    Unsupported,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;

@@ -31,6 +31,7 @@ typedef struct ecpqai_session ecpqai_session;
 #define ECPQAI_WAITING 4      /* cannot be processed yet; kept, try again later */
 #define ECPQAI_STATE 5        /* not allowed in the current state */
 #define ECPQAI_STORAGE 6      /* the store could not be read or written */
+#define ECPQAI_UNSUPPORTED 7  /* the processor has no AES instructions */
 #define ECPQAI_FAILED (-1)    /* a null pointer, or a fault inside the core */
 
 /* Operations. */

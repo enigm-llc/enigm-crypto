@@ -21,6 +21,8 @@
 - The TypeScript layer clears its own buffer of each request to the EC-PQAI core
   once it has been answered. The arguments and other copies belong to the caller.
   A custom `Bridge` that needs its `input` after that has to copy it.
+- `create`, `join` and `open` refuse a processor without AES instructions with
+  the new status `unsupported` (7), as section 14.4 of `docs/EC-PQAI.md` asks.
 
 ## 1.2.0 — Release candidate
 

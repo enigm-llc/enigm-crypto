@@ -131,10 +131,14 @@ jobs:
         working-directory: reference
       - run: python3 generate_vectors.py --check
         working-directory: reference
-      - run: sudo apt-get install -y --no-install-recommends clang llvm libc6-dev-arm64-cross
+      - run: sudo apt-get install -y --no-install-recommends clang llvm libc6-dev-arm64-cross qemu-user
       - run: bash scripts/check-constant-time.sh
       - run: cargo +1.99.0 clippy --manifest-path core/Cargo.toml --release --locked --all-targets -- -D warnings
       - run: cargo +1.99.0 test --manifest-path core/Cargo.toml --release --locked
+      - name: No store on a processor without AES instructions
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu qemu64
+        run: cargo +1.99.0 test --manifest-path core/Cargo.toml --release --locked --test ffi -- --ignored without_aes
       - run: cargo +1.99.0 build --manifest-path core/Cargo.toml --release --locked --example bridge
       - name: WebAssembly core (the release build script)
         run: bash scripts/build-wasm-core.sh

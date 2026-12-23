@@ -1,7 +1,7 @@
 import {frame, unframe, type Bytes} from './wire.js';
 
 /** Why a call into the core did not return a result. */
-export type Status = 'input' | 'rejected' | 'key-mismatch' | 'waiting' | 'state' | 'storage' | 'failed';
+export type Status = 'input' | 'rejected' | 'key-mismatch' | 'waiting' | 'state' | 'storage' | 'unsupported' | 'failed';
 
 const STATUS: Readonly<Record<number, Status>> = {
   1: 'input',
@@ -10,6 +10,7 @@ const STATUS: Readonly<Record<number, Status>> = {
   4: 'waiting',
   5: 'state',
   6: 'storage',
+  7: 'unsupported',
 };
 
 export class EcPqaiError extends Error {

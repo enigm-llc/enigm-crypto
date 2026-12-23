@@ -78,6 +78,7 @@ key if it says so), and `checkOwnAccount` once a day.
 | `waiting` | Cannot be processed yet; kept, to be tried again |
 | `state` | Not allowed now: no policy, an alert, a restored store, no session |
 | `storage` | The store could not be read or written |
+| `unsupported` | The processor has no AES instructions, so `create`, `join` and `open` refuse it (section 14.4 of the specification) |
 | `failed` | The call could not run at all |
 
 ## Wire format
