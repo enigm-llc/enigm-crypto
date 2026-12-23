@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use zeroize::Zeroize;
 
 use crate::api::{self, Session};
+use crate::memory;
 
 pub struct Handle(Mutex<Session>);
 
@@ -31,6 +32,17 @@ pub unsafe extern "C" fn ecpqai_session_free(handle: *mut Handle) {
     }
 }
 
+/// Kept out of `ecpqai_call`, which then erases a fixed region of the stack, where this has run.
+#[inline(never)]
+fn run(handle: &Handle, operation: u16, input: &[u8]) -> std::thread::Result<crate::Result<Vec<u8>>> {
+    catch_unwind(AssertUnwindSafe(|| {
+        // A session whose earlier call faulted is still usable: every operation writes its
+        // changes in one batch or not at all.
+        let mut session = handle.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        api::call(&mut session, operation, input)
+    }))
+}
+
 /// Runs an operation. Returns 0 and a buffer to release with `ecpqai_buffer_free`, or a
 /// status above 0 as listed in the header, or -1.
 ///
@@ -45,13 +57,10 @@ pub unsafe extern "C" fn ecpqai_call(handle: *mut Handle, operation: u16, input:
     *output = core::ptr::null_mut();
     *output_length = 0;
     let input = if input_length == 0 { &[][..] } else { core::slice::from_raw_parts(input, input_length) };
-    let handle = &*handle;
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // A session whose earlier call faulted is still usable: every operation writes its
-        // changes in one batch or not at all.
-        let mut session = handle.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        api::call(&mut session, operation, input)
-    }));
+    let result = run(&*handle, operation, input);
+    if !api::is_public(operation) {
+        memory::erase_stack();
+    }
     match result {
         Ok(Ok(bytes)) => {
             let mut boxed = bytes.into_boxed_slice();

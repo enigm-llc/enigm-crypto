@@ -210,10 +210,11 @@ in the primitive engine's own library; while both libraries ship, the
 application links that one first.
 
 `ecpqai_call` must run on a thread with a large stack: the post-quantum
-algorithms keep several hundred kilobytes there, more than the 512 KB that
-secondary threads get on Apple platforms. The binding in `cpp/` runs every
-call on a worker thread created with 8 MB; anything else that calls the C
-interface directly has to do the same.
+algorithms keep up to a megabyte there, more than the 512 KB that secondary
+threads get on Apple platforms, and a region of 1.25 MB is erased after an
+operation outside the public list. The binding in `cpp/` runs every call on a worker
+thread with a stack of 8 MB; anything else that calls the C interface directly
+has to do the same.
 
 ```sh
 npm run check:constant-time    # Clang, x86-64 and ARM64, every optimisation level

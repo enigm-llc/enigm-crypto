@@ -119,6 +119,10 @@ void ecpqai_session_free(ecpqai_session *session);
  * On ECPQAI_OK, *output and *output_length hold the result; release it with
  * ecpqai_buffer_free, which also erases it. On any other status they are
  * null and zero.
+ *
+ * Call it from a thread with a stack of 2 MB or more. The algorithms use up
+ * to 1 MB of it in an optimised build, and a region of 1.25 MB is erased after
+ * an operation outside the public list.
  */
 int32_t ecpqai_call(ecpqai_session *session, uint16_t operation,
                     const uint8_t *input, size_t input_length,

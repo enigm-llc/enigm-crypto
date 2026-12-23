@@ -35,6 +35,7 @@ pub mod linking;
 pub mod log;
 pub mod keys;
 pub mod membership;
+pub mod memory;
 #[cfg(feature = "frodo")]
 pub mod message;
 #[cfg(feature = "frodo")]

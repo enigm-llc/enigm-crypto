@@ -500,6 +500,55 @@ test('both cores verify Ed25519 with the rule of section 3.1', {skip: skipWasm},
   }
 });
 
+test('the memory of the WebAssembly core after operations with test keys', {skip: skipWasm}, async t => {
+  // The instance that wasmBridge makes, to read its memory.
+  const instantiate = WebAssembly.instantiate;
+  let core: {memory: WebAssembly.Memory; ecpqai_alloc(length: number): number; ecpqai_free(pointer: number, length: number): void} | undefined;
+  t.mock.method(WebAssembly, 'instantiate', async (module: WebAssembly.Module, imports: WebAssembly.Imports) => {
+    const instance = await instantiate(module, imports);
+    core = instance.exports as unknown as typeof core;
+    return instance;
+  });
+  const bridge = await wasmBridge(readFileSync(WASM));
+  const {memory, ecpqai_alloc: allocate, ecpqai_free: free} = core!;
+  // The stack is the first megabyte. A call keeps its own arguments at the end of it, and the
+  // function that erases the rest leaves an address where it stops.
+  const stackIsErased = () => new Uint8Array(memory.buffer, 0, (1 << 20) - 256).filter(byte => byte !== 0).length <= 4;
+  const holds = (secret: Bytes) => {
+    for (let at = 0; at + 8 <= secret.length; at += 4) {
+      if (Buffer.from(memory.buffer).includes(secret.subarray(at, at + 8))) return true;
+    }
+    return false;
+  };
+
+  const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const [seeds, privateKey, sealing, payload, root] = [random(64), random(208), random(204), random(32), random(160)];
+  const secrets = [seeds, privateKey, sealing, payload, root];
+  const [keys, authority] = [new Envelopes(bridge), new PolicyAuthority(bridge)];
+  const identity = await keys.identityPublicKey(seeds);
+  assert(stackIsErased());
+  const signature = await keys.sign(seeds, 'purpose', utf8('message'), random(32));
+  assert(stackIsErased());
+  const key = await keys.createKey(seeds, privateKey, {accountId: random(16), deviceId: random(16), serial: 1, notBefore: NOW - DAY, notAfter: NOW + DAY}, random(32));
+  const envelope = await keys.seal(seeds, identity, key, utf8('context'), payload, NOW, sealing);
+  assert(stackIsErased());
+  const opened = await keys.open(identity, {encoded: key.encoded, privateKey}, utf8('context'), envelope, NOW, identity);
+  assert.deepEqual(opened.payload, payload);
+  assert(stackIsErased());
+  await authority.rootPublicKey(root);
+  assert(stackIsErased());
+  assert(!secrets.some(holds));
+
+  // Both checks find something when there is something to find.
+  const pointer = allocate(seeds.length);
+  new Uint8Array(memory.buffer, pointer, seeds.length).set(seeds);
+  assert(holds(seeds));
+  free(pointer, seeds.length);
+  assert(!holds(seeds));
+  assert(await keys.verifySignature(identity, 'purpose', utf8('message'), signature));
+  assert(!stackIsErased());
+});
+
 test('a service built only with the library is accepted by clients', {skip: skipWasm}, async () => {
   // Everything the service does here runs in the WebAssembly core, as it would in Node:
   // root keys and policy, the log, checkpoints, the answers of a witness.

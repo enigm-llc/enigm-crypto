@@ -8,6 +8,14 @@
   Sections 12.2 and 12.3 now name the rule for cosignatures.
 - Section 17 of `docs/EC-PQAI.md` says which parts have a symbolic model:
   removal of a device and transparency have one.
+- Erase the blocks released through the allocator of the EC-PQAI core and, after a
+  call to an operation outside a closed list of public ones, a fixed region of the
+  stack: 1280 KiB in native code and 896 KiB in WebAssembly, more than was measured
+  in optimised builds. The SLH-DSA part of a root key and the state of SHA-512 and
+  HMAC are erased when they are dropped. This reduces what stays in memory and is
+  not a guarantee: registers, copies made by the system, what the caller holds and
+  builds without optimisation are not covered. A thread that calls the C interface
+  directly needs a stack of at least 2 MB.
 
 ## 1.2.0 — Release candidate
 

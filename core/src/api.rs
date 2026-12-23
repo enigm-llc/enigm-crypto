@@ -129,6 +129,15 @@ pub mod op {
     pub const MEMBERSHIP_FORGET: u16 = 174;
 }
 
+/// The operations that work on public data only. Any other, one added later as well, is taken to
+/// handle secrets, and a fixed region of the stack is erased after it.
+pub fn is_public(operation: u16) -> bool {
+    matches!(
+        operation,
+        op::IDENTITY_KEY_ID..=op::DEVICE_LIST_VERIFY | op::LOG_HASHES..=op::LOG_MAP_PROOF | op::LOG_WITNESS_ANSWER | op::ACCOUNT_PROOF_VERIFY | op::POLICY_ENCODE..=op::MEMBERSHIP_INSPECT
+    )
+}
+
 /// Status codes of a call.
 pub fn status(error: Error) -> u8 {
     match error {
