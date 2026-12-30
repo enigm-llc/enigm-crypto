@@ -1,6 +1,29 @@
 # Changelog
 
-## 1.2.0 — Release candidate
+## 1.2.1 — Release candidate
+
+- `MessagingDriver.pump` overlaps service requests that do not depend on each
+  other, keeping every core call serialized: it asks for `acceptances` while it
+  works on the queue, and sends each acknowledgement while it fetches the
+  message's object. Acceptance reports go to a durable journal
+  (`accepted-reports`) as soon as they arrive and leave it only once the core
+  recorded them, so a failed recording, a stopped queue or an ended process no
+  longer loses them. After a successful acknowledgement the core's actions run
+  before the object is checked, as in the serial order. A pump stopped for more
+  than one reason still throws the queue's `ReceiveDeferred`, with the other
+  failures as its `cause` (`ReceiveDeferred` takes an optional `{cause}`), and
+  otherwise rejects with an `AggregateError`, the queue's error first.
+  Reports the journal could not keep are recorded from memory in the same pump.
+  The interval between the service handing reports over and the journal write
+  remains unrecoverable by contract; `docs/MESSAGING-API.md` describes it and
+  its cost, including the postponed epoch rotation with no guaranteed bound,
+  and what a host should do with a failed pump. It stops at
+  a `queue/get` page shorter than `QUEUE_PAGE` (200, now exported) instead of
+  asking for an empty one. A message waits one round trip fewer before it is
+  shown, and a pump makes up to three fewer in all. Services must give the full page
+  when they hold that many items.
+
+## 1.2.0 — 2026-12-19 (GitHub release)
 
 - Specify and implement membership chains of conversations (`docs/EC-PQAI.md`
   section 8.7): entries signed by device identity keys that say which accounts

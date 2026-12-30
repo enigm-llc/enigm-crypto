@@ -287,6 +287,56 @@ other eligible peers on the same page. It leaves new work on the service when
 128 peers are pending. Apply independent admission at the service and to direct core
 calls outside the driver. Legacy account hints do not grant an exemption.
 
+`pump` keeps every call into the core serialized and overlaps only service
+requests that do not depend on each other. It asks for `acceptances` while it
+works on the queue. The service hands each report over once, so the driver
+writes the reports to durable storage (`accepted-reports`) as soon as they
+arrive and removes each one only after the core recorded it, after the queue,
+also when the queue stopped. Reports left there by a failure or by a process
+that ended are recorded by the next pump; recording one twice is harmless, and
+one for a device without a session, or a record that does not decode, leaves
+the journal.
+
+The journal cannot cover the moment before its own write. `acceptances/take`
+hands each report over once: between the service's answer and the journal
+write, a report exists only in memory. If that write fails, the pump records
+the reports from memory and still rejects with the write's error. If the
+recording fails too, or the process ends before the write, the reports are
+lost, and the pump (when it runs to the end) reports every failure. The same
+interval existed when the reports were recorded straight after the request.
+What a lost report costs, as the core reads it: the sender keeps adding the
+session setup or step to its packets for that device, and it cannot start the
+session's next epoch (`Sender::step` refuses while a setup or step is
+unaccepted), until a later report for the same epoch arrives. The service
+produces one each time that device processes one of these packets. That wait
+has no guaranteed bound: if the device processes no further packet, the epoch
+is not rotated and the setup or step keeps being sent. This does not by itself
+lose messages, and recovery is not guaranteed unconditionally. Closing the
+interval needs a two-step service operation (read, then confirm) and is left to
+a protocol change; the wire format is unchanged.
+
+A host should log a failed pump without sensitive data and schedule the next
+one: at `retryAt` for a `ReceiveDeferred` (also when it carries other failures
+as its `cause`), and with backoff otherwise. The SDK reports the failures; it
+cannot make the host act on them.
+
+A report leaves the journal without being recorded only when the core's answer
+is final: `input` (a report it cannot read, or a session record it cannot read,
+which only a new session with a new epoch replaces), or `state` from an open
+client (no session to that device any more). A client that is not open also
+answers `state`; the driver checks it and keeps the report. Storage failures
+(`storage`) and anything else keep the report for the next pump. For each message it
+sends the acknowledgement and asks for the object at once. When both have
+settled it keeps the serial order: a failed acknowledgement stops the message;
+after a successful one, the core's actions run before the object is checked,
+so a failed object never drops them. When more than one thing stops a pump, a
+`ReceiveDeferred` from the queue is still what it throws, with the other
+failures as its `cause`; otherwise it rejects with an `AggregateError` whose
+errors keep that order, the queue's first. `queue/get` answers with up to `QUEUE_PAGE` (200) items, and a
+service gives the full page when it holds that many: the pump stops at a short
+page instead of asking for an empty one. What arrives afterwards waits for the
+next pump, on a push or a timer.
+
 ```ts
 import {MessagingDriver} from '@enigm/crypto/messaging';
 

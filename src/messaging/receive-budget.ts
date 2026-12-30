@@ -29,8 +29,9 @@ export function effectiveReceiveBudget(local: ReceiveBudget = DEFAULT_BUDGET, re
 }
 
 export class ReceiveDeferred extends Error {
-  constructor(readonly retryAt: number) {
-    super('Receive budget exhausted. Resume the queue at retryAt.');
+  /** `cause`: what else stopped the same pump, kept with the deferral. */
+  constructor(readonly retryAt: number, options?: {cause?: unknown}) {
+    super('Receive budget exhausted. Resume the queue at retryAt.', options);
   }
 }
 

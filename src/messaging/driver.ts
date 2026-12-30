@@ -1,3 +1,4 @@
+import {AcceptanceJournal} from './acceptance-journal.js';
 import {RetryJournal} from './retry-journal.js';
 import {admit, effectiveReceiveBudget, ReceiveDeferred, type ReceiveBudget, type ReceiveLimits} from './receive-budget.js';
 import {decodeBase64, encodeBase64} from "../core/base64.js";
@@ -5,7 +6,7 @@ import {encodeUtf8} from '../core/utf8.js';
 import {EcPqaiError} from './bridge.js';
 import type {MessagingClient} from './client.js';
 import {rootSetId} from './root-set.js';
-import type {QueueItem, ServiceClient} from './service.js';
+import type {Accepted, QueueItem, ServiceClient} from './service.js';
 import type {Action, Content, ListChange, Membership, MembershipChange, MembershipObservation, Notice, Peer, SignedEntry} from './types.js';
 import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 
@@ -61,6 +62,8 @@ const statusOf = (error: unknown): string | undefined => (error instanceof EcPqa
 // client may hold.
 export const MEMBERSHIP_PAGE = 100;
 export const MEMBERSHIP_ENTRIES_MAX = 10_000;
+// Queue items asked for at once. A service gives the full page when it holds that many.
+export const QUEUE_PAGE = 200;
 const answered = (error: unknown, status: number): boolean => (error as {status?: unknown} | null)?.status === status;
 
 /** What a device signs so that the service ties its signed-in session to it. Give it to `proveDevice`. */
@@ -83,13 +86,17 @@ export function bindingChallenge(accountId: Bytes, deviceRowId: string, deviceId
 export class MessagingDriver {
   private policy: Bytes | undefined;
   private readonly journal: RetryJournal;
+  private readonly reports: AcceptanceJournal;
 
   constructor(
     private readonly client: MessagingClient,
     private readonly api: ServiceClient,
     private readonly self: Peer,
     private readonly host: DriverOptions,
-  ) { this.journal = new RetryJournal(host); }
+  ) {
+    this.journal = new RetryJournal(host);
+    this.reports = new AcceptanceJournal(host);
+  }
 
   private async held(name: string): Promise<number> {
     return Number((await this.host.load(name)) ?? '0');
@@ -270,8 +277,8 @@ export class MessagingDriver {
     }
   }
 
-  private async open(item: {conversationId: Bytes; messageId: Bytes; from: Peer}, late: boolean): Promise<void> {
-    const content = await this.client.read(await this.api.object(item.messageId), item.conversationId, item.messageId, item.from);
+  private async open(item: {conversationId: Bytes; messageId: Bytes; from: Peer}, late: boolean, object?: Bytes): Promise<void> {
+    const content = await this.client.read(object ?? await this.api.object(item.messageId), item.conversationId, item.messageId, item.from);
     await this.host.onMessage({...item, content, late});
   }
 
@@ -350,9 +357,18 @@ export class MessagingDriver {
     }
     const received = await this.client.receive({...message, contentHash: item.contentHash, packet: item.packet, knownAccount: known}, now);
     await this.host.saveGeneration(received.generation);
-    await this.api.acknowledge(item.reference, received.capsule);
+    // Two independent requests at once: the service records the acknowledgement while the
+    // object comes. Both settle before anything goes on, and then the order is the serial one:
+    // a failed acknowledgement stops everything; once the packet left the queue, what the core
+    // asked for happens before the object is looked at, so a failed object never drops it.
+    const [acknowledged, fetched] = await Promise.allSettled([
+      this.api.acknowledge(item.reference, received.capsule),
+      this.api.object(item.messageId),
+    ]);
+    if (acknowledged.status === 'rejected') throw acknowledged.reason;
     await this.act(received.actions);
-    await this.open(message, false);
+    if (fetched.status === 'rejected') throw fetched.reason;
+    await this.open(message, false, fetched.value);
     await this.retry(item.from);
   }
 
@@ -392,19 +408,86 @@ export class MessagingDriver {
     return taken;
   }
 
-  /** Empties the queue of this device. Returns how many items it took. */
+  /**
+   * Empties the queue of this device. Returns how many items it took. It stops at a short
+   * page: what arrives later waits for the next pump, on a push or a timer.
+   */
   async pump(): Promise<number> {
     this.serviceLimits = this.host.useServiceReceiveLimits ? await this.api.receiveLimits() : undefined;
     effectiveReceiveBudget(this.host.receiveBudget, this.serviceLimits);
+    // The reports are asked for while the queue is worked on and kept in the journal as soon as
+    // they arrive, since the service hands each one over once. The core records them after the
+    // queue, also when it stopped; those it could not record wait for the next pump. Reports the
+    // journal could not keep are recorded from memory in this pump, and the failure is reported:
+    // between the service handing them over and that write they exist only here.
+    let unkept: readonly Accepted[] = [];
+    const kept = this.api.acceptances().then(async reports => {
+      try {
+        await this.reports.add(reports);
+      } catch (error) {
+        unkept = reports;
+        throw error;
+      }
+    });
+    kept.catch(() => undefined);
+    const errors: unknown[] = [];
+    let taken = 0;
+    try {
+      taken = await this.drain();
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await kept;
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await this.reports.record(report => this.recordAcceptance(report));
+    } catch (error) {
+      errors.push(error);
+    }
+    // Each on its own: these exist nowhere else.
+    for (const report of unkept) {
+      try {
+        await this.recordAcceptance(report);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    const [first, ...others] = errors;
+    if (!errors.length) return taken;
+    if (!others.length) throw first;
+    const rest = others.length === 1 ? others[0] : new AggregateError(others, 'The acceptance reports stopped for more than one reason.');
+    // A deferral stays a ReceiveDeferred, which the host schedules on; the rest is its cause.
+    if (first instanceof ReceiveDeferred) throw new ReceiveDeferred(first.retryAt, {cause: rest});
+    throw new AggregateError(errors, 'The pump stopped for more than one reason.');
+  }
+
+  private async drain(): Promise<number> {
     const deferred = await this.resumeDeferredRetry();
     let taken = 0;
     for (;;) {
-      const items = await this.api.queue();
+      const items = await this.api.queue(0, QUEUE_PAGE);
       taken += await this.processPage(items, deferred);
-      if (!items.length) break;
+      if (items.length < QUEUE_PAGE) return taken;
     }
-    for (const report of await this.api.acceptances()) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
-    return taken;
+  }
+
+  private async recordAcceptance(report: Accepted): Promise<void> {
+    try {
+      await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
+    } catch (error) {
+      // Final: 'input', a report the core cannot read, or an unreadable session record that only a
+      // new session (with a new epoch) replaces; 'state' from an open client, no session to that
+      // device any more. Either way there is nothing to record, now or later, and the report
+      // leaves the journal like a packet that never verifies. A client that is not open also
+      // answers 'state': that is checked, and the report then stays for the next pump.
+      const status = statusOf(error);
+      if (status === 'input') return;
+      if (status !== 'state') throw error;
+      await this.client.state().catch(() => { throw error; });
+    }
   }
 
   private async takeQueued(item: QueueItem): Promise<void> {
