@@ -264,17 +264,21 @@ test('reports kept before the process ended are recorded by the next driver', as
   assert.equal(store.get('accepted-reports'), '');
 });
 
-test('a report for a device without a session leaves the journal', async () => {
-  const events: string[] = [];
-  const store = new Map<string, string>();
-  const driver = setup({
-    queue: async () => [],
-    acceptances: async () => [{device: alice, epoch: 1}, {device: alice, epoch: 2}],
-  }, {events, store, accepted: async epoch => { if (epoch === 1) throw new EcPqaiError('state'); return 4; }});
-  assert.equal(await driver.pump(), 0);
-  assert.deepEqual(events, ['accepted:1', 'accepted:2']);
-  assert.equal(store.get('accepted-reports'), '');
-});
+// 'state' from an open client: no session to that device any more. 'input': a report the core
+// cannot read. Both are final, and the report leaves the journal.
+for (const status of ['state', 'input'] as const) {
+  test(`a report the core answers '${status}' to leaves the journal`, async () => {
+    const events: string[] = [];
+    const store = new Map<string, string>();
+    const driver = setup({
+      queue: async () => [],
+      acceptances: async () => [{device: alice, epoch: 1}, {device: alice, epoch: 2}],
+    }, {events, store, accepted: async epoch => { if (epoch === 1) throw new EcPqaiError(status); return 4; }});
+    assert.equal(await driver.pump(), 0);
+    assert.deepEqual(events, ['accepted:1', 'accepted:2']);
+    assert.equal(store.get('accepted-reports'), '');
+  });
+}
 
 test('a deferral with two other failures keeps both in its cause', async () => {
   const driver = setup({
@@ -369,14 +373,17 @@ test('a client that is not open keeps the report for the next pump', async () =>
   assert.equal(store.get('accepted-reports'), '');
 });
 
-test('a report the core cannot read leaves the journal', async () => {
+test('each report kept only in memory is tried on its own', async () => {
   const events: string[] = [];
-  const store = new Map<string, string>();
   const driver = setup({
     queue: async () => [],
-    acceptances: async () => [{device: alice, epoch: 1}, {device: alice, epoch: 2}],
-  }, {events, store, accepted: async epoch => { if (epoch === 1) throw new EcPqaiError('input'); return 4; }});
-  assert.equal(await driver.pump(), 0);
-  assert.deepEqual(events, ['accepted:1', 'accepted:2']);
-  assert.equal(store.get('accepted-reports'), '');
+    acceptances: async () => [{device: alice, epoch: 6}, {device: alice, epoch: 7}],
+  }, {events, failSave: name => name === 'accepted-reports',
+    accepted: async epoch => { if (epoch === 6) throw new Error('storage unavailable'); return 4; }});
+  await assert.rejects(driver.pump(), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors.map(inner => (inner as Error).message), ['cannot write accepted-reports', 'storage unavailable']);
+    return true;
+  });
+  assert.deepEqual(events, ['accepted:6', 'accepted:7']);
 });

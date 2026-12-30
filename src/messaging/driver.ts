@@ -447,10 +447,13 @@ export class MessagingDriver {
     } catch (error) {
       errors.push(error);
     }
-    try {
-      for (const report of unkept) await this.recordAcceptance(report);
-    } catch (error) {
-      errors.push(error);
+    // Each on its own: these exist nowhere else.
+    for (const report of unkept) {
+      try {
+        await this.recordAcceptance(report);
+      } catch (error) {
+        errors.push(error);
+      }
     }
     const [first, ...others] = errors;
     if (!errors.length) return taken;
