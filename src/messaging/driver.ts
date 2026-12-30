@@ -437,10 +437,13 @@ export class MessagingDriver {
     } catch (error) {
       errors.push(error);
     }
-    // The queue's error comes first: a ReceiveDeferred keeps its place for the host.
-    if (errors.length > 1) throw new AggregateError(errors, 'The pump stopped for more than one reason.');
-    if (errors.length) throw errors[0];
-    return taken;
+    const [first, ...others] = errors;
+    if (!errors.length) return taken;
+    if (!others.length) throw first;
+    const rest = others.length === 1 ? others[0] : new AggregateError(others, 'The acceptance reports stopped for more than one reason.');
+    // A deferral stays a ReceiveDeferred, which the host schedules on; the rest is its cause.
+    if (first instanceof ReceiveDeferred) throw new ReceiveDeferred(first.retryAt, {cause: rest});
+    throw new AggregateError(errors, 'The pump stopped for more than one reason.');
   }
 
   private async drain(): Promise<number> {

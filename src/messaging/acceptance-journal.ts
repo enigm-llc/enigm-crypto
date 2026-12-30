@@ -27,7 +27,16 @@ export class AcceptanceJournal {
 
   private async read(): Promise<Accepted[]> {
     const raw = await this.host.load(STORAGE);
-    return raw ? raw.split('.').map(decode) : [];
+    const reports: Accepted[] = [];
+    for (const record of raw ? raw.split('.') : []) {
+      try {
+        reports.push(decode(record));
+      } catch {
+        // A record that does not decode can never be recorded: it leaves the journal instead of
+        // stopping every later report.
+      }
+    }
+    return reports;
   }
 
   private async write(reports: readonly Accepted[]): Promise<void> {
@@ -41,11 +50,12 @@ export class AcceptanceJournal {
 
   /** Records the waiting reports in order; one that fails stays first for the next attempt. */
   async record(apply: (report: Accepted) => Promise<void>): Promise<void> {
-    let waiting = await this.read();
-    while (waiting.length) {
-      await apply(waiting[0]!);
-      waiting = waiting.slice(1);
-      await this.write(waiting);
+    for (;;) {
+      const [first] = await this.read();
+      if (!first) return;
+      await apply(first);
+      // Read again before writing, so that only the report just recorded leaves the journal.
+      await this.write((await this.read()).slice(1));
     }
   }
 }

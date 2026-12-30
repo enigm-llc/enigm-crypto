@@ -10,7 +10,9 @@
   recorded them, so a failed recording, a stopped queue or an ended process no
   longer loses them. After a successful acknowledgement the core's actions run
   before the object is checked, as in the serial order. A pump stopped for more
-  than one reason rejects with an `AggregateError`, the queue's error first. It stops at
+  than one reason still throws the queue's `ReceiveDeferred`, with the other
+  failures as its `cause` (`ReceiveDeferred` takes an optional `{cause}`), and
+  otherwise rejects with an `AggregateError`, the queue's error first. It stops at
   a `queue/get` page shorter than `QUEUE_PAGE` (200, now exported) instead of
   asking for an empty one. A message waits one round trip fewer before it is
   shown, and a pump makes up to three fewer in all. Services must give the full page

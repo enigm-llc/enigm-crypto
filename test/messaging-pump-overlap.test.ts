@@ -205,7 +205,7 @@ test('two reports: a failed first recording keeps both for the next pump', async
   assert.equal(store.get('accepted-reports'), '');
 });
 
-test('a queue error and a failed recording are both reported, and the reports wait', async () => {
+test('a deferral and a failed recording: the deferral is thrown, the recording failure is its cause', async () => {
   const events: string[] = [];
   const store = new Map<string, string>();
   let broken = true;
@@ -215,9 +215,9 @@ test('a queue error and a failed recording are both reported, and the reports wa
     acceptances: async () => reports.splice(0),
   }, {events, store, saveGeneration: async () => { if (broken) throw new Error('storage unavailable'); }});
   await assert.rejects(driver.pump(), (error: unknown) => {
-    assert.ok(error instanceof AggregateError);
-    assert.ok(error.errors[0] instanceof ReceiveDeferred);
-    assert.match((error.errors[1] as Error).message, /storage unavailable/u);
+    assert.ok(error instanceof ReceiveDeferred);
+    assert.equal(error.retryAt, 99);
+    assert.match((error.cause as Error).message, /storage unavailable/u);
     return true;
   });
   broken = false;
@@ -260,5 +260,30 @@ test('a report for a device without a session leaves the journal', async () => {
   }, {events, store, accepted: async epoch => { if (epoch === 1) throw new EcPqaiError('state'); return 4; }});
   assert.equal(await driver.pump(), 0);
   assert.deepEqual(events, ['accepted:1', 'accepted:2']);
+  assert.equal(store.get('accepted-reports'), '');
+});
+
+test('a deferral with two other failures keeps both in its cause', async () => {
+  const driver = setup({
+    queue: async () => { throw new ReceiveDeferred(42); },
+    acceptances: async () => { throw new Error('reports unavailable'); },
+  }, {store: new Map([['accepted-reports', 'not-a-record']]), accepted: async () => { throw new Error('never called'); }});
+  // The corrupt record is dropped, so only the request failed besides the deferral.
+  await assert.rejects(driver.pump(), (error: unknown) => {
+    assert.ok(error instanceof ReceiveDeferred);
+    assert.match((error.cause as Error).message, /reports unavailable/u);
+    return true;
+  });
+});
+
+test('a corrupt journal record is dropped and later reports are still recorded', async () => {
+  const events: string[] = [];
+  const store = new Map([['accepted-reports', 'not-a-record']]);
+  const driver = setup({
+    queue: async () => [],
+    acceptances: async () => [{device: alice, epoch: 4}],
+  }, {events, store});
+  assert.equal(await driver.pump(), 0);
+  assert.deepEqual(events, ['accepted:4']);
   assert.equal(store.get('accepted-reports'), '');
 });

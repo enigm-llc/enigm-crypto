@@ -294,13 +294,15 @@ writes the reports to durable storage (`accepted-reports`) as soon as they
 arrive and removes each one only after the core recorded it, after the queue,
 also when the queue stopped. Reports left there by a failure or by a process
 that ended are recorded by the next pump; recording one twice is harmless, and
-one for a device without a session leaves the journal. For each message it
+one for a device without a session, or a record that does not decode, leaves
+the journal. For each message it
 sends the acknowledgement and asks for the object at once. When both have
 settled it keeps the serial order: a failed acknowledgement stops the message;
 after a successful one, the core's actions run before the object is checked,
-so a failed object never drops them. When more than one thing stops a pump it
-rejects with an `AggregateError` whose errors keep that order, the queue's
-first; a `ReceiveDeferred` is then `errors[0]`. `queue/get` answers with up to `QUEUE_PAGE` (200) items, and a
+so a failed object never drops them. When more than one thing stops a pump, a
+`ReceiveDeferred` from the queue is still what it throws, with the other
+failures as its `cause`; otherwise it rejects with an `AggregateError` whose
+errors keep that order, the queue's first. `queue/get` answers with up to `QUEUE_PAGE` (200) items, and a
 service gives the full page when it holds that many: the pump stops at a short
 page instead of asking for an empty one. What arrives afterwards waits for the
 next pump, on a push or a timer.
