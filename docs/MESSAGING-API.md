@@ -289,11 +289,18 @@ calls outside the driver. Legacy account hints do not grant an exemption.
 
 `pump` keeps every call into the core serialized and overlaps only service
 requests that do not depend on each other. It asks for `acceptances` while it
-works on the queue and records them after it, also when the queue stops with
-an error, because the service hands each report over once. For each message it
-sends the acknowledgement and asks for the object at once, and opens the
-message only when both have settled; an acknowledgement that fails is the
-error reported. `queue/get` answers with up to `QUEUE_PAGE` (200) items, and a
+works on the queue. The service hands each report over once, so the driver
+writes the reports to durable storage (`accepted-reports`) as soon as they
+arrive and removes each one only after the core recorded it, after the queue,
+also when the queue stopped. Reports left there by a failure or by a process
+that ended are recorded by the next pump; recording one twice is harmless, and
+one for a device without a session leaves the journal. For each message it
+sends the acknowledgement and asks for the object at once. When both have
+settled it keeps the serial order: a failed acknowledgement stops the message;
+after a successful one, the core's actions run before the object is checked,
+so a failed object never drops them. When more than one thing stops a pump it
+rejects with an `AggregateError` whose errors keep that order, the queue's
+first; a `ReceiveDeferred` is then `errors[0]`. `queue/get` answers with up to `QUEUE_PAGE` (200) items, and a
 service gives the full page when it holds that many: the pump stops at a short
 page instead of asking for an empty one. What arrives afterwards waits for the
 next pump, on a push or a timer.

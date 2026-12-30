@@ -6,6 +6,7 @@ import {MessagingDriver, QUEUE_PAGE, type DriverOptions} from '../src/messaging/
 import type {MessagingClient} from '../src/messaging/client.js';
 import type {QueueItem, ServiceClient} from '../src/messaging/service.js';
 import {ReceiveDeferred} from '../src/messaging/receive-budget.js';
+import {EcPqaiError} from '../src/messaging/bridge.js';
 
 const bytes = (value: number, length = 16) => new Uint8Array(length).fill(value);
 const alice = {accountId: bytes(1), deviceId: bytes(2)};
@@ -22,21 +23,36 @@ function gate() {
   return {open, opened};
 }
 
-function setup(api: Record<string, unknown>, events: string[] = []) {
+type Options = {
+  events?: string[];
+  // The device's durable storage: a new driver over the same map is the application restarted.
+  store?: Map<string, string>;
+  actions?: unknown[];
+  accepted?: (epoch: number) => Promise<number>;
+  saveGeneration?: () => Promise<void>;
+};
+
+function setup(api: Record<string, unknown>, options: Options | string[] = {}) {
+  const {events = [], store = new Map<string, string>(), actions = [], accepted, saveGeneration} =
+    Array.isArray(options) ? {events: options} : options;
   const client = {
-    receive: async () => { events.push('receive'); return {generation: 2, actions: []}; },
+    receive: async () => { events.push('receive'); return {generation: 2, actions}; },
     read: async (object: Uint8Array) => { events.push(`read:${object[0]}`); return {contentType: 1, sentAt: 0, body: new Uint8Array()}; },
     waitingSessions: async () => [],
-    accepted: async (_device: unknown, epoch: number) => { events.push(`accepted:${epoch}`); return 4; },
+    accepted: async (_device: unknown, epoch: number) => {
+      events.push(`accepted:${epoch}`);
+      return accepted ? accepted(epoch) : 4;
+    },
   };
   const host: DriverOptions = {
     now: () => 1_800_000_000_000,
     roots: [],
-    saveGeneration: async () => {},
-    load: async () => undefined,
-    save: async () => {},
+    saveGeneration: saveGeneration ?? (async () => {}),
+    load: async name => store.get(name),
+    save: async (name, value) => { store.set(name, value); },
     receiveBudget: {windowMs: 1000, perDevice: 1000, perAccount: 1000},
     onMessage: async () => { events.push('message'); },
+    onAlert: async reason => { events.push(`alert:${String(reason)}`); },
   };
   return new MessagingDriver(client as unknown as MessagingClient, {acceptances: async () => [], ...api} as unknown as ServiceClient, self, host);
 }
@@ -126,18 +142,123 @@ test('reports taken from the service are recorded even when the queue stops', as
   assert.deepEqual(events, ['accepted:5']);
 });
 
-test('the queue error wins over a failed report request', async () => {
+test('a queue error and a failed report request are both reported, the queue first', async () => {
   const driver = setup({
     queue: async () => { throw new Error('queue unavailable'); },
     acceptances: async () => { throw new Error('reports unavailable'); },
   });
-  await assert.rejects(driver.pump(), /queue unavailable/u);
+  await assert.rejects(driver.pump(), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors.map(inner => (inner as Error).message), ['queue unavailable', 'reports unavailable']);
+    return true;
+  });
 });
 
-test('a failed report request fails a pump that emptied the queue', async () => {
+test('once the packet left the queue, its actions run even when the object does not come', async () => {
+  const events: string[] = [];
+  let failObject = true;
+  let served = 0;
+  const driver = setup({
+    queue: async () => [item(++served)],
+    acknowledge: async (reference: number) => { events.push(`ack:${reference}`); },
+    object: async () => {
+      if (failObject) throw new Error('object unavailable');
+      return bytes(7);
+    },
+  }, {events, actions: [{kind: 'alert', reason: 'key-changed'}]});
+  await assert.rejects(driver.pump(), /object unavailable/u);
+  assert.deepEqual(events, ['receive', 'ack:1', 'alert:key-changed']);
+  // The next pump goes on with the next packet.
+  failObject = false;
+  events.length = 0;
+  assert.equal(await driver.pump(), 1);
+  assert.deepEqual(events, ['receive', 'ack:2', 'alert:key-changed', 'read:7', 'message']);
+});
+
+test('a failed acknowledgement runs no action, as before', async () => {
+  const events: string[] = [];
+  const driver = setup({
+    queue: async () => [item(1)],
+    acknowledge: async () => { throw new Error('acknowledge refused'); },
+    object: async () => bytes(7),
+  }, {events, actions: [{kind: 'alert', reason: 'key-changed'}]});
+  await assert.rejects(driver.pump(), /acknowledge refused/u);
+  assert.deepEqual(events, ['receive']);
+});
+
+test('two reports: a failed first recording keeps both for the next pump', async () => {
+  const events: string[] = [];
+  const store = new Map<string, string>();
+  let broken = true;
+  const reports = [{device: alice, epoch: 6}, {device: alice, epoch: 7}];
   const driver = setup({
     queue: async () => [],
-    acceptances: async () => { throw new Error('reports unavailable'); },
+    acceptances: async () => reports.splice(0),
+  }, {events, store, saveGeneration: async () => { if (broken) throw new Error('storage unavailable'); }});
+  await assert.rejects(driver.pump(), /storage unavailable/u);
+  assert.deepEqual(events, ['accepted:6']);
+  assert.ok(store.get('accepted-reports'));
+  broken = false;
+  events.length = 0;
+  assert.equal(await driver.pump(), 0);
+  assert.deepEqual(events, ['accepted:6', 'accepted:7']);
+  assert.equal(store.get('accepted-reports'), '');
+});
+
+test('a queue error and a failed recording are both reported, and the reports wait', async () => {
+  const events: string[] = [];
+  const store = new Map<string, string>();
+  let broken = true;
+  const reports = [{device: alice, epoch: 6}, {device: alice, epoch: 7}];
+  const driver = setup({
+    queue: async () => { if (broken) throw new ReceiveDeferred(99); return []; },
+    acceptances: async () => reports.splice(0),
+  }, {events, store, saveGeneration: async () => { if (broken) throw new Error('storage unavailable'); }});
+  await assert.rejects(driver.pump(), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.ok(error.errors[0] instanceof ReceiveDeferred);
+    assert.match((error.errors[1] as Error).message, /storage unavailable/u);
+    return true;
   });
-  await assert.rejects(driver.pump(), /reports unavailable/u);
+  broken = false;
+  events.length = 0;
+  assert.equal(await driver.pump(), 0);
+  assert.deepEqual(events, ['accepted:6', 'accepted:7']);
+});
+
+test('reports kept before the process ended are recorded by the next driver', async () => {
+  const events: string[] = [];
+  const kept = gate();
+  // The device's storage, telling when the reports were written.
+  const store = new class extends Map<string, string> {
+    override set(name: string, value: string): this {
+      super.set(name, value);
+      if (name === 'accepted-reports') kept.open();
+      return this;
+    }
+  }();
+  const first = setup({
+    // The queue never answers: the process ends during the pump.
+    queue: () => new Promise(() => {}),
+    acceptances: async () => [{device: alice, epoch: 8}, {device: alice, epoch: 9}],
+  }, {events, store});
+  void first.pump();
+  await kept.opened;
+  assert.deepEqual(events, []);
+  const restarted = setup({queue: async () => []}, {events, store});
+  assert.equal(await restarted.pump(), 0);
+  assert.deepEqual(events, ['accepted:8', 'accepted:9']);
+  assert.equal(store.get('accepted-reports'), '');
+});
+
+test('a report for a device without a session leaves the journal', async () => {
+  const events: string[] = [];
+  const store = new Map<string, string>();
+  const driver = setup({
+    queue: async () => [],
+    acceptances: async () => [{device: alice, epoch: 1}, {device: alice, epoch: 2}],
+  }, {events, store, accepted: async epoch => { if (epoch === 1) throw new EcPqaiError('state'); return 4; }});
+  assert.equal(await driver.pump(), 0);
+  assert.deepEqual(events, ['accepted:1', 'accepted:2']);
+  assert.equal(store.get('accepted-reports'), '');
 });

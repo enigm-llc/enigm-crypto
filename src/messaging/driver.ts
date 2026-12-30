@@ -1,3 +1,4 @@
+import {AcceptanceJournal} from './acceptance-journal.js';
 import {RetryJournal} from './retry-journal.js';
 import {admit, effectiveReceiveBudget, ReceiveDeferred, type ReceiveBudget, type ReceiveLimits} from './receive-budget.js';
 import {decodeBase64, encodeBase64} from "../core/base64.js";
@@ -5,7 +6,7 @@ import {encodeUtf8} from '../core/utf8.js';
 import {EcPqaiError} from './bridge.js';
 import type {MessagingClient} from './client.js';
 import {rootSetId} from './root-set.js';
-import type {QueueItem, ServiceClient} from './service.js';
+import type {Accepted, QueueItem, ServiceClient} from './service.js';
 import type {Action, Content, ListChange, Membership, MembershipChange, MembershipObservation, Notice, Peer, SignedEntry} from './types.js';
 import {type Bytes, frame, number, toNumber, unframe} from './wire.js';
 
@@ -85,13 +86,17 @@ export function bindingChallenge(accountId: Bytes, deviceRowId: string, deviceId
 export class MessagingDriver {
   private policy: Bytes | undefined;
   private readonly journal: RetryJournal;
+  private readonly reports: AcceptanceJournal;
 
   constructor(
     private readonly client: MessagingClient,
     private readonly api: ServiceClient,
     private readonly self: Peer,
     private readonly host: DriverOptions,
-  ) { this.journal = new RetryJournal(host); }
+  ) {
+    this.journal = new RetryJournal(host);
+    this.reports = new AcceptanceJournal(host);
+  }
 
   private async held(name: string): Promise<number> {
     return Number((await this.host.load(name)) ?? '0');
@@ -353,14 +358,16 @@ export class MessagingDriver {
     const received = await this.client.receive({...message, contentHash: item.contentHash, packet: item.packet, knownAccount: known}, now);
     await this.host.saveGeneration(received.generation);
     // Two independent requests at once: the service records the acknowledgement while the
-    // object comes. Both settle before anything goes on, and the acknowledgement's error wins.
+    // object comes. Both settle before anything goes on, and then the order is the serial one:
+    // a failed acknowledgement stops everything; once the packet left the queue, what the core
+    // asked for happens before the object is looked at, so a failed object never drops it.
     const [acknowledged, fetched] = await Promise.allSettled([
       this.api.acknowledge(item.reference, received.capsule),
       this.api.object(item.messageId),
     ]);
     if (acknowledged.status === 'rejected') throw acknowledged.reason;
-    if (fetched.status === 'rejected') throw fetched.reason;
     await this.act(received.actions);
+    if (fetched.status === 'rejected') throw fetched.reason;
     await this.open(message, false, fetched.value);
     await this.retry(item.from);
   }
@@ -408,18 +415,31 @@ export class MessagingDriver {
   async pump(): Promise<number> {
     this.serviceLimits = this.host.useServiceReceiveLimits ? await this.api.receiveLimits() : undefined;
     effectiveReceiveBudget(this.host.receiveBudget, this.serviceLimits);
-    // The reports are asked for while the queue is worked on, and the core hears of them after
-    // it. The service hands each one over once, so they are recorded even when the queue stops.
-    const reports = this.api.acceptances();
-    reports.catch(() => undefined);
-    let taken: number;
+    // The reports are asked for while the queue is worked on and kept in the journal as soon as
+    // they arrive, since the service hands each one over once. The core records them after the
+    // queue, also when it stopped; those it could not record wait for the next pump.
+    const kept = this.api.acceptances().then(reports => this.reports.add(reports));
+    kept.catch(() => undefined);
+    const errors: unknown[] = [];
+    let taken = 0;
     try {
       taken = await this.drain();
     } catch (error) {
-      await this.recordAcceptances(reports).catch(() => undefined);
-      throw error;
+      errors.push(error);
     }
-    await this.recordAcceptances(reports);
+    try {
+      await kept;
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await this.reports.record(report => this.recordAcceptance(report));
+    } catch (error) {
+      errors.push(error);
+    }
+    // The queue's error comes first: a ReceiveDeferred keeps its place for the host.
+    if (errors.length > 1) throw new AggregateError(errors, 'The pump stopped for more than one reason.');
+    if (errors.length) throw errors[0];
     return taken;
   }
 
@@ -433,8 +453,15 @@ export class MessagingDriver {
     }
   }
 
-  private async recordAcceptances(reports: Promise<Awaited<ReturnType<ServiceClient['acceptances']>>>): Promise<void> {
-    for (const report of await reports) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
+  private async recordAcceptance(report: Accepted): Promise<void> {
+    try {
+      await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
+    } catch (error) {
+      // No session to that device any more, or a report the core refuses: there is nothing to
+      // record, now or later, so it leaves the journal like a packet that never verifies.
+      const status = statusOf(error);
+      if (status !== 'state' && status !== 'input') throw error;
+    }
   }
 
   private async takeQueued(item: QueueItem): Promise<void> {
