@@ -305,10 +305,20 @@ recording fails too, or the process ends before the write, the reports are
 lost, and the pump (when it runs to the end) reports every failure. The same
 interval existed when the reports were recorded straight after the request.
 What a lost report costs, as the core reads it: the sender keeps adding the
-session setup or step to its packets for that device until a later report for
-the same epoch arrives, which each packet that device processes produces. No
-message is lost. Closing the interval needs a two-step service operation (read,
-then confirm) and is left to a protocol change.
+session setup or step to its packets for that device, and it cannot start the
+session's next epoch (`Sender::step` refuses while a setup or step is
+unaccepted), until a later report for the same epoch arrives. The service
+produces one each time that device processes one of these packets. That wait
+has no guaranteed bound: if the device processes no further packet, the epoch
+is not rotated and the setup or step keeps being sent. This does not by itself
+lose messages, and recovery is not guaranteed unconditionally. Closing the
+interval needs a two-step service operation (read, then confirm) and is left to
+a protocol change; the wire format is unchanged.
+
+A host should log a failed pump without sensitive data and schedule the next
+one: at `retryAt` for a `ReceiveDeferred` (also when it carries other failures
+as its `cause`), and with backoff otherwise. The SDK reports the failures; it
+cannot make the host act on them.
 
 A report leaves the journal without being recorded only when the core's answer
 is final: `input` (a report it cannot read, or a session record it cannot read,

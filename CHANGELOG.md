@@ -16,7 +16,8 @@
   Reports the journal could not keep are recorded from memory in the same pump.
   The interval between the service handing reports over and the journal write
   remains unrecoverable by contract; `docs/MESSAGING-API.md` describes it and
-  its cost. It stops at
+  its cost, including the postponed epoch rotation with no guaranteed bound,
+  and what a host should do with a failed pump. It stops at
   a `queue/get` page shorter than `QUEUE_PAGE` (200, now exported) instead of
   asking for an empty one. A message waits one round trip fewer before it is
   shown, and a pump makes up to three fewer in all. Services must give the full page
