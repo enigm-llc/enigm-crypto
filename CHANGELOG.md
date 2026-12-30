@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1 — Release candidate
 
 - `MessagingDriver.pump` overlaps service requests that do not depend on each
   other, keeping every core call serialized: it asks for `acceptances` while it
@@ -11,7 +11,7 @@
   shown, and a pump makes up to three fewer in all. Services must give the full page
   when they hold that many items.
 
-## 1.2.0 — Release candidate
+## 1.2.0 — 2026-12-19 (GitHub release)
 
 - Specify and implement membership chains of conversations (`docs/EC-PQAI.md`
   section 8.7): entries signed by device identity keys that say which accounts
