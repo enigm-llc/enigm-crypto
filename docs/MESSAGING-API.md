@@ -295,7 +295,27 @@ arrive and removes each one only after the core recorded it, after the queue,
 also when the queue stopped. Reports left there by a failure or by a process
 that ended are recorded by the next pump; recording one twice is harmless, and
 one for a device without a session, or a record that does not decode, leaves
-the journal. For each message it
+the journal.
+
+The journal cannot cover the moment before its own write. `acceptances/take`
+hands each report over once: between the service's answer and the journal
+write, a report exists only in memory. If that write fails, the pump records
+the reports from memory and still rejects with the write's error. If the
+recording fails too, or the process ends before the write, the reports are
+lost, and the pump (when it runs to the end) reports every failure. The same
+interval existed when the reports were recorded straight after the request.
+What a lost report costs, as the core reads it: the sender keeps adding the
+session setup or step to its packets for that device until a later report for
+the same epoch arrives, which each packet that device processes produces. No
+message is lost. Closing the interval needs a two-step service operation (read,
+then confirm) and is left to a protocol change.
+
+A report leaves the journal without being recorded only when the core's answer
+is final: `input` (a report it cannot read, or a session record it cannot read,
+which only a new session with a new epoch replaces), or `state` from an open
+client (no session to that device any more). A client that is not open also
+answers `state`; the driver checks it and keeps the report. Storage failures
+(`storage`) and anything else keep the report for the next pump. For each message it
 sends the acknowledgement and asks for the object at once. When both have
 settled it keeps the serial order: a failed acknowledgement stops the message;
 after a successful one, the core's actions run before the object is checked,

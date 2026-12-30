@@ -30,18 +30,28 @@ type Options = {
   actions?: unknown[];
   accepted?: (epoch: number) => Promise<number>;
   saveGeneration?: () => Promise<void>;
+  // Writes that fail, by storage name.
+  failSave?: (name: string) => boolean;
+  // Whether the core's client is open: a closed one answers 'state' to everything.
+  open?: () => boolean;
 };
 
 function setup(api: Record<string, unknown>, options: Options | string[] = {}) {
-  const {events = [], store = new Map<string, string>(), actions = [], accepted, saveGeneration} =
+  const {events = [], store = new Map<string, string>(), actions = [], accepted, saveGeneration, failSave, open} =
     Array.isArray(options) ? {events: options} : options;
+  const closed = () => (open ? !open() : false);
   const client = {
     receive: async () => { events.push('receive'); return {generation: 2, actions}; },
     read: async (object: Uint8Array) => { events.push(`read:${object[0]}`); return {contentType: 1, sentAt: 0, body: new Uint8Array()}; },
     waitingSessions: async () => [],
     accepted: async (_device: unknown, epoch: number) => {
       events.push(`accepted:${epoch}`);
+      if (closed()) throw new EcPqaiError('state');
       return accepted ? accepted(epoch) : 4;
+    },
+    state: async () => {
+      if (closed()) throw new EcPqaiError('state');
+      return {generation: 4};
     },
   };
   const host: DriverOptions = {
@@ -49,7 +59,10 @@ function setup(api: Record<string, unknown>, options: Options | string[] = {}) {
     roots: [],
     saveGeneration: saveGeneration ?? (async () => {}),
     load: async name => store.get(name),
-    save: async (name, value) => { store.set(name, value); },
+    save: async (name, value) => {
+      if (failSave?.(name)) throw new Error(`cannot write ${name}`);
+      store.set(name, value);
+    },
     receiveBudget: {windowMs: 1000, perDevice: 1000, perAccount: 1000},
     onMessage: async () => { events.push('message'); },
     onAlert: async reason => { events.push(`alert:${String(reason)}`); },
@@ -285,5 +298,85 @@ test('a corrupt journal record is dropped and later reports are still recorded',
   }, {events, store});
   assert.equal(await driver.pump(), 0);
   assert.deepEqual(events, ['accepted:4']);
+  assert.equal(store.get('accepted-reports'), '');
+});
+
+test('reports the journal cannot keep are recorded from memory, and the failure is reported', async () => {
+  const events: string[] = [];
+  const driver = setup({
+    queue: async () => [],
+    acceptances: async () => [{device: alice, epoch: 6}, {device: alice, epoch: 7}],
+  }, {events, failSave: name => name === 'accepted-reports'});
+  await assert.rejects(driver.pump(), /cannot write accepted-reports/u);
+  assert.deepEqual(events, ['accepted:6', 'accepted:7']);
+});
+
+test('the limit of the service contract: reports neither kept nor recorded are lost, and both failures are reported', async () => {
+  // The service hands each report over once. If the journal cannot keep them and the core cannot
+  // record them in the same pump, nothing is left to recover them from: the pump says so.
+  const events: string[] = [];
+  const store = new Map<string, string>();
+  let broken = true;
+  let reports = [{device: alice, epoch: 6}];
+  const driver = setup({
+    queue: async () => [],
+    acceptances: async () => { const handed = reports; reports = []; return handed; },
+  }, {events, store, failSave: name => broken && name === 'accepted-reports',
+    saveGeneration: async () => { if (broken) throw new Error('storage unavailable'); }});
+  await assert.rejects(driver.pump(), (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors.map(inner => (inner as Error).message), ['cannot write accepted-reports', 'storage unavailable']);
+    return true;
+  });
+  broken = false;
+  events.length = 0;
+  assert.equal(await driver.pump(), 0);
+  assert.deepEqual(events, []);
+});
+
+test('the limit of the service contract: a process that ends before the journal write keeps nothing', async () => {
+  const events: string[] = [];
+  const store = new Map<string, string>();
+  let reports = [{device: alice, epoch: 8}];
+  const handed = gate();
+  const first = setup({
+    queue: () => new Promise(() => {}),
+    // Handed over by the service; the process ends before the journal is written.
+    acceptances: async () => { const out = reports; reports = []; handed.open(); return new Promise<never>(() => { void out; }); },
+  }, {events, store});
+  void first.pump();
+  await handed.opened;
+  const restarted = setup({queue: async () => [], acceptances: async () => reports}, {events, store});
+  assert.equal(await restarted.pump(), 0);
+  assert.deepEqual(events, []);
+  assert.equal(store.get('accepted-reports'), undefined);
+});
+
+test('a client that is not open keeps the report for the next pump', async () => {
+  const events: string[] = [];
+  const store = new Map<string, string>();
+  let open = false;
+  const driver = setup({
+    queue: async () => [],
+    acceptances: async () => (open ? [] : [{device: alice, epoch: 3}]),
+  }, {events, store, open: () => open});
+  await assert.rejects(driver.pump(), /EC-PQAI: state/u);
+  assert.ok(store.get('accepted-reports'));
+  open = true;
+  events.length = 0;
+  assert.equal(await driver.pump(), 0);
+  assert.deepEqual(events, ['accepted:3']);
+  assert.equal(store.get('accepted-reports'), '');
+});
+
+test('a report the core cannot read leaves the journal', async () => {
+  const events: string[] = [];
+  const store = new Map<string, string>();
+  const driver = setup({
+    queue: async () => [],
+    acceptances: async () => [{device: alice, epoch: 1}, {device: alice, epoch: 2}],
+  }, {events, store, accepted: async epoch => { if (epoch === 1) throw new EcPqaiError('input'); return 4; }});
+  assert.equal(await driver.pump(), 0);
+  assert.deepEqual(events, ['accepted:1', 'accepted:2']);
   assert.equal(store.get('accepted-reports'), '');
 });

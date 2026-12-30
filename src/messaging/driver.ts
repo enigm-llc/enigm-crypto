@@ -417,8 +417,18 @@ export class MessagingDriver {
     effectiveReceiveBudget(this.host.receiveBudget, this.serviceLimits);
     // The reports are asked for while the queue is worked on and kept in the journal as soon as
     // they arrive, since the service hands each one over once. The core records them after the
-    // queue, also when it stopped; those it could not record wait for the next pump.
-    const kept = this.api.acceptances().then(reports => this.reports.add(reports));
+    // queue, also when it stopped; those it could not record wait for the next pump. Reports the
+    // journal could not keep are recorded from memory in this pump, and the failure is reported:
+    // between the service handing them over and that write they exist only here.
+    let unkept: readonly Accepted[] = [];
+    const kept = this.api.acceptances().then(async reports => {
+      try {
+        await this.reports.add(reports);
+      } catch (error) {
+        unkept = reports;
+        throw error;
+      }
+    });
     kept.catch(() => undefined);
     const errors: unknown[] = [];
     let taken = 0;
@@ -434,6 +444,11 @@ export class MessagingDriver {
     }
     try {
       await this.reports.record(report => this.recordAcceptance(report));
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      for (const report of unkept) await this.recordAcceptance(report);
     } catch (error) {
       errors.push(error);
     }
@@ -460,10 +475,15 @@ export class MessagingDriver {
     try {
       await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
     } catch (error) {
-      // No session to that device any more, or a report the core refuses: there is nothing to
-      // record, now or later, so it leaves the journal like a packet that never verifies.
+      // Final: 'input', a report the core cannot read, or an unreadable session record that only a
+      // new session (with a new epoch) replaces; 'state' from an open client, no session to that
+      // device any more. Either way there is nothing to record, now or later, and the report
+      // leaves the journal like a packet that never verifies. A client that is not open also
+      // answers 'state': that is checked, and the report then stays for the next pump.
       const status = statusOf(error);
-      if (status !== 'state' && status !== 'input') throw error;
+      if (status === 'input') return;
+      if (status !== 'state') throw error;
+      await this.client.state().catch(() => { throw error; });
     }
   }
 

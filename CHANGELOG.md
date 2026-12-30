@@ -12,7 +12,11 @@
   before the object is checked, as in the serial order. A pump stopped for more
   than one reason still throws the queue's `ReceiveDeferred`, with the other
   failures as its `cause` (`ReceiveDeferred` takes an optional `{cause}`), and
-  otherwise rejects with an `AggregateError`, the queue's error first. It stops at
+  otherwise rejects with an `AggregateError`, the queue's error first.
+  Reports the journal could not keep are recorded from memory in the same pump.
+  The interval between the service handing reports over and the journal write
+  remains unrecoverable by contract; `docs/MESSAGING-API.md` describes it and
+  its cost. It stops at
   a `queue/get` page shorter than `QUEUE_PAGE` (200, now exported) instead of
   asking for an empty one. A message waits one round trip fewer before it is
   shown, and a pump makes up to three fewer in all. Services must give the full page
