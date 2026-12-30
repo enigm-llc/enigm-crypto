@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `MessagingDriver.pump` overlaps service requests that do not depend on each
+  other, keeping every core call serialized: it asks for `acceptances` while it
+  works on the queue (and records the reports even when the queue stops), and
+  sends each acknowledgement while it fetches the message's object. It stops at
+  a `queue/get` page shorter than `QUEUE_PAGE` (200, now exported) instead of
+  asking for an empty one. A message waits one round trip fewer before it is
+  shown, and a pump makes up to three fewer in all. Services must give the full page
+  when they hold that many items.
+
 ## 1.2.0 — Release candidate
 
 - Specify and implement membership chains of conversations (`docs/EC-PQAI.md`

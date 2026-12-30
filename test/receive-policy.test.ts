@@ -18,9 +18,11 @@ test('each pump refreshes limits without resetting the durable window', async ()
   let cap = 4, now = 10, acknowledged = 0, available = 3, reads = 0;
   const api = {
     receiveLimits: async () => ({perDevice: 6, perAccount: cap}),
-    queue: async () => {
+    // A full page while the service holds that many: the driver stops at a short one.
+    queue: async (_after = 0, limit = 200) => {
       reads++;
-      return acknowledged < available ? [{from, reference: acknowledged + 1}] : [];
+      const count = Math.max(0, Math.min(limit, available - acknowledged));
+      return Array.from({length: count}, (_, index) => ({from, reference: acknowledged + index + 1}));
     },
     acknowledge: async () => { acknowledged++; now++; },
     acceptances: async () => [],

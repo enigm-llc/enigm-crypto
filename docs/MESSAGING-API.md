@@ -287,6 +287,17 @@ other eligible peers on the same page. It leaves new work on the service when
 128 peers are pending. Apply independent admission at the service and to direct core
 calls outside the driver. Legacy account hints do not grant an exemption.
 
+`pump` keeps every call into the core serialized and overlaps only service
+requests that do not depend on each other. It asks for `acceptances` while it
+works on the queue and records them after it, also when the queue stops with
+an error, because the service hands each report over once. For each message it
+sends the acknowledgement and asks for the object at once, and opens the
+message only when both have settled; an acknowledgement that fails is the
+error reported. `queue/get` answers with up to `QUEUE_PAGE` (200) items, and a
+service gives the full page when it holds that many: the pump stops at a short
+page instead of asking for an empty one. What arrives afterwards waits for the
+next pump, on a push or a timer.
+
 ```ts
 import {MessagingDriver} from '@enigm/crypto/messaging';
 

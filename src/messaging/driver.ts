@@ -61,6 +61,8 @@ const statusOf = (error: unknown): string | undefined => (error instanceof EcPqa
 // client may hold.
 export const MEMBERSHIP_PAGE = 100;
 export const MEMBERSHIP_ENTRIES_MAX = 10_000;
+// Queue items asked for at once. A service gives the full page when it holds that many.
+export const QUEUE_PAGE = 200;
 const answered = (error: unknown, status: number): boolean => (error as {status?: unknown} | null)?.status === status;
 
 /** What a device signs so that the service ties its signed-in session to it. Give it to `proveDevice`. */
@@ -270,8 +272,8 @@ export class MessagingDriver {
     }
   }
 
-  private async open(item: {conversationId: Bytes; messageId: Bytes; from: Peer}, late: boolean): Promise<void> {
-    const content = await this.client.read(await this.api.object(item.messageId), item.conversationId, item.messageId, item.from);
+  private async open(item: {conversationId: Bytes; messageId: Bytes; from: Peer}, late: boolean, object?: Bytes): Promise<void> {
+    const content = await this.client.read(object ?? await this.api.object(item.messageId), item.conversationId, item.messageId, item.from);
     await this.host.onMessage({...item, content, late});
   }
 
@@ -350,9 +352,16 @@ export class MessagingDriver {
     }
     const received = await this.client.receive({...message, contentHash: item.contentHash, packet: item.packet, knownAccount: known}, now);
     await this.host.saveGeneration(received.generation);
-    await this.api.acknowledge(item.reference, received.capsule);
+    // Two independent requests at once: the service records the acknowledgement while the
+    // object comes. Both settle before anything goes on, and the acknowledgement's error wins.
+    const [acknowledged, fetched] = await Promise.allSettled([
+      this.api.acknowledge(item.reference, received.capsule),
+      this.api.object(item.messageId),
+    ]);
+    if (acknowledged.status === 'rejected') throw acknowledged.reason;
+    if (fetched.status === 'rejected') throw fetched.reason;
     await this.act(received.actions);
-    await this.open(message, false);
+    await this.open(message, false, fetched.value);
     await this.retry(item.from);
   }
 
@@ -392,19 +401,40 @@ export class MessagingDriver {
     return taken;
   }
 
-  /** Empties the queue of this device. Returns how many items it took. */
+  /**
+   * Empties the queue of this device. Returns how many items it took. It stops at a short
+   * page: what arrives later waits for the next pump, on a push or a timer.
+   */
   async pump(): Promise<number> {
     this.serviceLimits = this.host.useServiceReceiveLimits ? await this.api.receiveLimits() : undefined;
     effectiveReceiveBudget(this.host.receiveBudget, this.serviceLimits);
+    // The reports are asked for while the queue is worked on, and the core hears of them after
+    // it. The service hands each one over once, so they are recorded even when the queue stops.
+    const reports = this.api.acceptances();
+    reports.catch(() => undefined);
+    let taken: number;
+    try {
+      taken = await this.drain();
+    } catch (error) {
+      await this.recordAcceptances(reports).catch(() => undefined);
+      throw error;
+    }
+    await this.recordAcceptances(reports);
+    return taken;
+  }
+
+  private async drain(): Promise<number> {
     const deferred = await this.resumeDeferredRetry();
     let taken = 0;
     for (;;) {
-      const items = await this.api.queue();
+      const items = await this.api.queue(0, QUEUE_PAGE);
       taken += await this.processPage(items, deferred);
-      if (!items.length) break;
+      if (items.length < QUEUE_PAGE) return taken;
     }
-    for (const report of await this.api.acceptances()) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
-    return taken;
+  }
+
+  private async recordAcceptances(reports: Promise<Awaited<ReturnType<ServiceClient['acceptances']>>>): Promise<void> {
+    for (const report of await reports) await this.host.saveGeneration(await this.client.accepted(report.device, report.epoch));
   }
 
   private async takeQueued(item: QueueItem): Promise<void> {
